@@ -19,15 +19,17 @@
     {
       "name": "int32-extremes",
       "input": [2147483647, -2147483648, 0, -1, 1, 2147483646, -2147483647, 2147483647, -2147483648],
-      "skip": ["counting-sort"],
-      "$comment": "Counting sort would need 2^32 counters for this range."
+      "skip": ["counting-sort", "pigeonhole-sort", "gravity-sort"],
+      "$comment": "Counting, pigeonhole and gravity sort would need 2^32 counters, holes or bead columns for this range."
     }
   ],
   "generated": [
     { "name": "random-50", "n": 50, "min": -20, "max": 20, "seed": 1 },
     { "name": "random-257", "n": 257, "min": -1000, "max": 1000, "seed": 2 },
-    { "name": "random-1000", "n": 1000, "min": -100000, "max": 100000, "seed": 3 },
+    { "name": "random-1000", "n": 1000, "min": -100000, "max": 100000, "seed": 3, "skip": ["gravity-sort"],
+      "$comment": "Gravity sort makes one pass over the n rows per value level: about n * range = 2 * 10^8 steps here." },
     { "name": "few-unique-500", "n": 500, "min": 0, "max": 3, "seed": 4 },
-    { "name": "random-2048", "n": 2048, "min": 0, "max": 1000000, "seed": 5 }
+    { "name": "random-2048", "n": 2048, "min": 0, "max": 1000000, "seed": 5, "skip": ["gravity-sort"],
+      "$comment": "Gravity sort makes one pass over the n rows per value level: about n * range = 2 * 10^9 steps here." }
   ]
 }

@@ -14,6 +14,7 @@
   const C = window.SortLabCharts;
   const V = window.SortLabViz;
   const T = window.SortLabTrace;
+  const S = window.SortLabSound;
   const app = document.getElementById("app");
 
   // ------------------------------------------------------------------ DOM helper
@@ -322,6 +323,24 @@
 
     const speed = h("input", { type: "range", min: 0, max: 100, value: 32, "aria-label": "Speed",
       oninput: (e) => setSpeed(Number(e.target.value)) });
+
+    // Sound: each touched element plays a tone pitched by its value. Off by default, remembered.
+    // Optional: without sound.js (or Web Audio) the controls are left out.
+    let soundControls = null;
+    if (S && S.supported) {
+      const soundBtn = h("button", { type: "button", class: "sound-toggle",
+        onclick: () => { S.setEnabled(!S.enabled); syncSound(); } });
+      const volume = h("input", { type: "range", min: 0, max: 100, value: Math.round(S.volume * 100),
+        "aria-label": "Volume", class: "volume", oninput: (e) => S.setVolume(Number(e.target.value) / 100) });
+      const syncSound = () => {
+        soundBtn.textContent = S.enabled ? "Sound on" : "Sound off";
+        soundBtn.setAttribute("aria-pressed", String(S.enabled));
+        volume.disabled = !S.enabled;
+      };
+      syncSound();
+      soundControls = h("span", { class: "group" }, soundBtn, volume);
+    }
+
     const transport = h("div", { class: "viz-controls" },
       playBtn,
       h("button", { type: "button", onclick: () => player.step() }, "Step"),
@@ -329,13 +348,15 @@
       h("button", { type: "button", onclick: () => player.reset() }, "Reset"),
       h("button", { type: "button", onclick: () => { state.seed++; load(); } }, "New input"),
       h("span", { class: "group" }, "Speed", speed, speedLabel),
+      soundControls,
       status);
     setSpeed(32);
 
     const legend = h("div", { class: "viz-legend" },
       [["--viz-compare", "Compare"], ["--viz-write", "Write / swap"], ["--viz-read", "Read"], ["--viz-done", "Sorted check"]]
         .map(([v, label]) => h("span", null, h("i", { class: "swatch", style: { background: `var(${v})` } }), label)),
-      h("span", null, "Circle, ring and helix color each element by its value."));
+      h("span", null, "Color bars, spiral, circle, chords, ring and mesh color each element by its value, from red (smallest) to violet (largest). In them the element being touched turns black (white in dark mode); ring marks it with an arc outside the ring instead."),
+      h("span", null, "With sound on, every element the animation touches plays a tone, higher for larger values."));
 
     const root = h("div", null, controls, transport, stage, h("div", { class: "progress" }, bar),
       h("div", { class: "stats" }, tiles), legend,
@@ -596,7 +617,8 @@
     app.append(h("div", { class: "grid-2" },
       h("div", { class: "card" }, h("h2", null, "Machine"),
         h("table", null, h("tbody", null,
-          [["CPU", m.cpu], ["Cores (logical)", m.logicalCores], ["OS", m.os], ["Architecture", m.arch],
+          [["CPU", m.cpu], ["Cores (logical)", m.logicalCores], ["Benchmarks ran on", m.benchmarkCores],
+            ["OS", m.os], ["Architecture", m.arch],
             ["Generated", RESULTS.generated], ["Input seed", cfg.seed], ["Sizes", cfg.sizes.map(C.formatInt).join(", ")],
             ["Time budget", `${cfg.budgetSeconds} s per run (larger sizes predicted to exceed it are skipped)`]]
             .map(([k, v]) => h("tr", null, h("th", null, k), h("td", null, v == null ? "–" : String(v))))))),

@@ -20,7 +20,11 @@ static const struct {
     sort_fn fn;
 } ALGORITHMS[] = {
     {"bubble-sort", bubble_sort},
+    {"cocktail-shaker-sort", cocktail_shaker_sort},
+    {"gnome-sort", gnome_sort},
     {"selection-sort", selection_sort},
+    {"pancake-sort", pancake_sort},
+    {"cycle-sort", cycle_sort},
     {"insertion-sort", insertion_sort},
     {"shell-sort", shell_sort},
     {"comb-sort", comb_sort},
@@ -28,7 +32,9 @@ static const struct {
     {"quick-sort-hoare", quick_sort_hoare},
     {"heap-sort", heap_sort},
     {"counting-sort", counting_sort},
+    {"pigeonhole-sort", pigeonhole_sort},
     {"radix-sort-lsd", radix_sort_lsd},
+    {"gravity-sort", gravity_sort},
 };
 
 #ifdef _WIN32

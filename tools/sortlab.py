@@ -22,6 +22,7 @@ import platform
 import random
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -112,21 +113,28 @@ class ImplError(Exception):
     pass
 
 
-def run_impl(lang: dict, algo_id: str, input_path: Path, warmups: int, repeats: int,
-             timeout: float | None = None):
-    """Run one implementation under the runner contract.
+def run_process(cmd: list[str], cwd: Path, timeout: float | None) -> subprocess.CompletedProcess:
+    """subprocess.run that, on timeout, also kills the process's children.
 
-    Returns (times_ns, output_values, extra_line_or_None).
+    Some runtimes start through a launcher (MATLAB's matlab.exe starts MATLAB.exe);
+    killing only the launcher would leave the real process running.
     """
-    cwd = ROOT / lang["dir"]
-    cmd = expand_command(lang["run"], cwd) + [algo_id, str(input_path), str(warmups), str(repeats)]
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise ImplError(f"timed out after {timeout:.0f}s") from exc
-    if proc.returncode != 0:
-        raise ImplError((proc.stderr.strip() or f"exit code {proc.returncode}").splitlines()[-1])
-    lines = proc.stdout.split("\n")
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def parse_contract(stdout: str, repeats: int):
+    """Parse a runner's stdout: (times_ns, output_values, extra_line_or_None)."""
+    lines = stdout.split("\n")
     try:
         times = [int(x) for x in lines[0].split()]
         output = [int(x) for x in lines[1].split()] if len(lines) > 1 else []
@@ -136,6 +144,82 @@ def run_impl(lang: dict, algo_id: str, input_path: Path, warmups: int, repeats: 
         raise ImplError(f"expected {repeats} timings, got {len(times)}")
     extra = lines[2].strip() if len(lines) > 2 and lines[2].strip() else None
     return times, output, extra
+
+
+def run_impl(lang: dict, algo_id: str, input_path: Path, warmups: int, repeats: int,
+             timeout: float | None = None):
+    """Run one implementation under the runner contract.
+
+    Returns (times_ns, output_values, extra_line_or_None).
+    """
+    cwd = ROOT / lang["dir"]
+    cmd = expand_command(lang["run"], cwd) + [algo_id, str(input_path), str(warmups), str(repeats)]
+    try:
+        proc = run_process(cmd, cwd, timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise ImplError(f"timed out after {timeout:.0f}s") from exc
+    if proc.returncode != 0:
+        raise ImplError((proc.stderr.strip() or f"exit code {proc.returncode}").splitlines()[-1])
+    return parse_contract(proc.stdout, repeats)
+
+
+def run_batch(lang: dict, jobs: list[tuple], timeout: float) -> list:
+    """Run many jobs in one process, for runtimes that are slow to start (MATLAB).
+
+    The language's `batch` command gets `$JOBS`, the path of a tab-separated file
+    with one job per line: algorithm-id, input file, warmups, repeats, output file.
+    Each output file must hold what the runner would print to stdout, or a line
+    starting with "error:". Single quotes in the path are doubled for MATLAB.
+    """
+    cwd = ROOT / lang["dir"]
+    with tempfile.TemporaryDirectory(prefix="sortlab-batch-") as tmp:
+        outs = [Path(tmp) / f"out{k}.txt" for k in range(len(jobs))]
+        jobs_file = Path(tmp) / "jobs.txt"
+        jobs_file.write_text("".join(
+            "\t".join([algo_id, str(path), str(warmups), str(repeats), str(out)]) + "\n"
+            for (algo_id, path, warmups, repeats), out in zip(jobs, outs)), encoding="utf-8")
+        literal = str(jobs_file).replace("'", "''")
+        cmd = [arg.replace("$JOBS", literal) for arg in expand_command(lang["batch"], cwd)]
+        try:
+            proc = run_process(cmd, cwd, timeout)
+            crash = None
+            if proc.returncode != 0:
+                crash = (proc.stderr.strip() or proc.stdout.strip()
+                         or f"exit code {proc.returncode}").splitlines()[-1]
+        except subprocess.TimeoutExpired:
+            crash = f"batch timed out after {timeout:.0f}s"
+        results: list = []
+        for (_, _, _, repeats), out in zip(jobs, outs):
+            if not out.exists():
+                results.append(ImplError(f"no result ({crash or 'job skipped by the runner'})"))
+                continue
+            text = out.read_text(encoding="utf-8", errors="replace")
+            try:
+                if text.startswith("error:"):
+                    raise ImplError(text[len("error:"):].strip().splitlines()[0])
+                results.append(parse_contract(text, repeats))
+            except ImplError as exc:
+                results.append(exc)
+        return results
+
+
+def run_jobs(lang: dict, jobs: list[tuple], job_timeout: float, batch_timeout: float) -> list:
+    """Run (algo_id, input_path, warmups, repeats) jobs, one result or ImplError each.
+
+    Languages with a `batch` command get all jobs in one process; the others
+    start their runner once per job.
+    """
+    if not jobs:
+        return []
+    if lang.get("batch"):
+        return run_batch(lang, jobs, batch_timeout)
+    results: list = []
+    for job in jobs:
+        try:
+            results.append(run_impl(lang, *job, timeout=job_timeout))
+        except ImplError as exc:
+            results.append(exc)
+    return results
 
 
 def write_values(path: Path, values: list[int]) -> None:
@@ -209,38 +293,48 @@ def cmd_test(args) -> int:
             case["path"] = Path(tmp) / f"{case['name']}.txt"
             write_values(case["path"], case["input"])
 
-        def check(lang, algo, case):
-            try:
-                _, output, _ = run_impl(lang, algo["id"], case["path"], 0, 1, timeout=60)
-            except ImplError as exc:
-                return f"{case['name']}: {exc}"
-            if output != sorted(case["input"]):
+        def verdict(case, result):
+            if isinstance(result, ImplError):
+                return f"{case['name']}: {result}"
+            if result[1] != sorted(case["input"]):
                 return f"{case['name']}: wrong output"
             return None
 
-        jobs = []
+        rows = []  # (lang, algo, cases, function returning one result per case)
         with futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             for lang in langs:
-                for algo in algos:
-                    if not is_implemented(lang, algo["id"]):
-                        continue
-                    applicable = [c for c in cases if algo["id"] not in c.get("skip", [])]
-                    jobs.append((lang, algo, len(applicable),
-                                 [pool.submit(check, lang, algo, c) for c in applicable]))
+                planned = [(algo, [c for c in cases if algo["id"] not in c.get("skip", [])])
+                           for algo in algos if is_implemented(lang, algo["id"])]
+                if lang.get("batch"):
+                    jobs = [(algo["id"], c["path"], 0, 1) for algo, applicable in planned
+                            for c in applicable]
+                    batch = pool.submit(run_jobs, lang, jobs, 60, 600)
+                    start = 0
+                    for algo, applicable in planned:
+                        end = start + len(applicable)
+                        rows.append((lang, algo, applicable,
+                                     lambda b=batch, s=start, e=end: b.result()[s:e]))
+                        start = end
+                else:
+                    for algo, applicable in planned:
+                        pending = [pool.submit(run_jobs, lang, [(algo["id"], c["path"], 0, 1)], 60, 0)
+                                   for c in applicable]
+                        rows.append((lang, algo, applicable,
+                                     lambda p=pending: [f.result()[0] for f in p]))
             print(f"test: {len(cases)} cases")
             current = None
-            for lang, algo, count, pending in jobs:
+            for lang, algo, applicable, results in rows:
                 if lang is not current:
                     current = lang
-                    print(f"  {lang['name']}")
-                errors = [e for e in (f.result() for f in pending) if e]
+                    print(f"  {lang['name']}", flush=True)
+                errors = [e for e in (verdict(c, r) for c, r in zip(applicable, results())) if e]
                 if errors:
                     failures += 1
                     print(f"    FAIL {algo['id']}")
                     for err in errors[:5]:
                         print(f"         {err}")
                 else:
-                    print(f"    ok   {algo['id']} ({count} cases)")
+                    print(f"    ok   {algo['id']} ({len(applicable)} cases)")
     print("test: " + ("all passed" if failures == 0 else f"{failures} implementation(s) failed"))
     return 0 if failures == 0 else 1
 
@@ -271,6 +365,8 @@ def generate_input(dist: str, n: int, seed: int) -> list[int]:
 
 
 def growth_exponent(algo: dict) -> float:
+    if "benchGrowth" in algo:
+        return float(algo["benchGrowth"])
     return 2.0 if "n^2" in algo["time"]["average"] else 1.15
 
 
@@ -292,6 +388,104 @@ def cpu_name() -> str:
     return platform.processor() or "unknown"
 
 
+def _fastest(classes: dict[int, int]) -> list[int] | None:
+    """CPUs with the highest class, or None when there is only one class."""
+    if len(set(classes.values())) < 2:
+        return None
+    top = max(classes.values())
+    return sorted(cpu for cpu, c in classes.items() if c == top)
+
+
+def _windows_performance_cpus() -> list[int] | None:
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    query = k32.GetSystemCpuSetInformation
+    query.argtypes = [ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+                      wintypes.HANDLE, wintypes.ULONG]
+    query.restype = wintypes.BOOL
+    size = wintypes.ULONG(0)
+    query(None, 0, ctypes.byref(size), k32.GetCurrentProcess(), 0)
+    buf = ctypes.create_string_buffer(size.value)
+    if not query(buf, size, ctypes.byref(size), k32.GetCurrentProcess(), 0):
+        return None
+    raw, offset, classes = buf.raw[:size.value], 0, {}
+    while offset + 19 <= len(raw):
+        # SYSTEM_CPU_SET_INFORMATION: Size, Type, Id, Group, LogicalProcessorIndex,
+        # CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass, ...
+        entry_size, entry_type = struct.unpack_from("<II", raw, offset)
+        if entry_size == 0:
+            break
+        if entry_type == 0:
+            group, cpu, _, _, _, efficiency = struct.unpack_from("<HBBBBB", raw, offset + 12)
+            if group != 0:
+                return None  # more than 64 logical CPUs: affinity masks would need groups
+            classes[cpu] = efficiency  # higher = faster core
+        offset += entry_size
+    return _fastest(classes)
+
+
+def _linux_performance_cpus() -> list[int] | None:
+    def cpu_list(text: str) -> list[int]:
+        cpus = []
+        for part in text.strip().split(","):
+            lo, _, hi = part.partition("-")
+            cpus.extend(range(int(lo), int(hi or lo) + 1))
+        return cpus
+
+    intel = Path("/sys/devices/cpu_core/cpus")  # Intel hybrid CPUs: the performance cores
+    if intel.exists():
+        return cpu_list(intel.read_text())
+    capacity = {int(p.parent.name[3:]): int(p.read_text())  # ARM big.LITTLE
+                for p in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpu_capacity")}
+    return _fastest(capacity)
+
+
+def performance_cpus() -> list[int] | None:
+    """Logical CPUs of the fastest core type, on CPUs that mix core types (Intel
+    performance and efficiency cores, ARM big.LITTLE). None when every core is
+    alike or the platform cannot tell."""
+    try:
+        if sys.platform == "win32":
+            return _windows_performance_cpus()
+        if sys.platform.startswith("linux"):
+            return _linux_performance_cpus()
+    except Exception:  # best effort only
+        pass
+    return None
+
+
+def pin_to_performance_cores(enabled: bool) -> str:
+    """Restrict this process to the performance cores, if the CPU has two kinds.
+
+    Every runner it starts inherits the restriction. Otherwise the OS may put a
+    whole benchmark process on an efficiency core: measured here, the same MATLAB
+    merge sort ran 0.5-0.7 ms on performance cores and 2.0-2.4 ms on efficiency
+    cores. Returns how the benchmark processes were placed, for the results.
+    """
+    total = os.cpu_count()
+    if not enabled:
+        return f"all {total} logical CPUs (pinning turned off with --no-pin)"
+    cpus = performance_cpus()
+    if not cpus or len(cpus) >= (total or 0):
+        return f"all {total} logical CPUs (no mixed core types detected)"
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+            if not k32.SetProcessAffinityMask(k32.GetCurrentProcess(), sum(1 << c for c in cpus)):
+                raise OSError(ctypes.get_last_error(), "SetProcessAffinityMask failed")
+        else:
+            os.sched_setaffinity(0, cpus)
+    except Exception as exc:
+        return f"all {total} logical CPUs (pinning failed: {exc})"
+    return f"performance cores only: {len(cpus)} of {total} logical CPUs"
+
+
 def machine_info() -> dict:
     # Deliberately no hostname, user name or paths.
     return {
@@ -306,8 +500,7 @@ def toolchain_info(lang: dict) -> dict:
     info = {"version": "unknown", "flags": ""}
     try:
         cwd = ROOT / lang["dir"]
-        proc = subprocess.run(expand_command(lang["version"], cwd), cwd=cwd,
-                              capture_output=True, text=True, timeout=30)
+        proc = run_process(expand_command(lang["version"], cwd), cwd, timeout=180)
         text = (proc.stdout or proc.stderr).strip()
         info["version"] = text.splitlines()[0] if text else "unknown"
     except Exception:
@@ -357,51 +550,68 @@ def cmd_bench(args) -> int:
         results["skipped"].append({"lang": lang_id, "algo": algo_id, "dist": dist, "n": n,
                                    "reason": reason})
 
+    placement = pin_to_performance_cores(not args.no_pin)
+    print(f"bench: running on {placement}")
     started = time.monotonic()
     failures = 0
+    runs_per_cell = args.warmups + args.repeats
     for lang in timed:
         results["toolchains"][lang["id"]] = toolchain_info(lang)
-        print(f"  {lang['name']}  ({results['toolchains'][lang['id']]['version']})")
-        for algo in algos:
-            if not is_implemented(lang, algo["id"]):
-                continue
-            for dist in dists:
-                last: tuple[int, float] | None = None
-                line = []
-                for n in sizes:
-                    if algo.get("maxN") and n > algo["maxN"]:
-                        skip(lang["id"], algo["id"], dist, n, f"n > maxN ({algo['maxN']})")
-                        line.append(f"{n}: maxN")
+        print(f"  {lang['name']}  ({results['toolchains'][lang['id']]['version']})", flush=True)
+        # One round per size, smallest first: a size is skipped when the previous
+        # measurement predicts it would exceed the budget. Batch languages run each
+        # round as one process; the others start their runner once per cell.
+        cells = [(algo, dist) for algo in algos if is_implemented(lang, algo["id"])
+                 for dist in dists]
+        last: dict[tuple[str, str], tuple[int, float]] = {}
+        lines: dict[tuple[str, str], list[str]] = {(a["id"], d): [] for a, d in cells}
+        broken: set[tuple[str, str]] = set()
+        for n in sizes:
+            todo = []
+            for algo, dist in cells:
+                key = (algo["id"], dist)
+                if key in broken:
+                    continue
+                if algo.get("maxN") and n > algo["maxN"]:
+                    skip(lang["id"], algo["id"], dist, n, f"n > maxN ({algo['maxN']})")
+                    lines[key].append(f"{n}: maxN")
+                    continue
+                if key in last:
+                    prev_n, prev_s = last[key]
+                    predicted = prev_s * (n / prev_n) ** growth_exponent(algo)
+                    if predicted > budget:
+                        skip(lang["id"], algo["id"], dist, n,
+                             f"predicted {predicted:.1f}s > budget {budget:g}s")
+                        lines[key].append(f"{n}: skipped")
                         continue
-                    if last:
-                        predicted = last[1] * (n / last[0]) ** growth_exponent(algo)
-                        if predicted > budget:
-                            skip(lang["id"], algo["id"], dist, n,
-                                 f"predicted {predicted:.1f}s > budget {budget:g}s")
-                            line.append(f"{n}: skipped")
-                            continue
-                    path, expected = inputs[(dist, n)]
-                    try:
-                        times, output, _ = run_impl(lang, algo["id"], path, args.warmups,
-                                                    args.repeats,
-                                                    timeout=max(120.0, 20 * budget))
-                    except ImplError as exc:
-                        failures += 1
-                        skip(lang["id"], algo["id"], dist, n, f"error: {exc}")
-                        line.append(f"{n}: ERROR")
-                        break
-                    if output != expected:
-                        failures += 1
-                        skip(lang["id"], algo["id"], dist, n, "error: wrong output")
-                        line.append(f"{n}: WRONG")
-                        break
-                    median = int(statistics.median(times))
-                    results["timings"].append({"lang": lang["id"], "algo": algo["id"],
-                                               "dist": dist, "n": n, "medianNs": median,
-                                               "ns": times})
-                    last = (n, median / 1e9)
-                    line.append(f"{n}: {median / 1e6:.3f}ms")
-                print(f"    {algo['id']:<18} {dist:<14} " + "  ".join(line))
+                todo.append((algo, dist))
+            jobs = [(algo["id"], inputs[(dist, n)][0], args.warmups, args.repeats)
+                    for algo, dist in todo]
+            outcomes = run_jobs(lang, jobs, job_timeout=max(120.0, 20 * budget),
+                                batch_timeout=300 + 3 * budget * runs_per_cell * len(jobs))
+            for (algo, dist), res in zip(todo, outcomes):
+                key = (algo["id"], dist)
+                if isinstance(res, ImplError):
+                    failures += 1
+                    skip(lang["id"], algo["id"], dist, n, f"error: {res}")
+                    lines[key].append(f"{n}: ERROR")
+                    broken.add(key)
+                    continue
+                times, output, _ = res
+                if output != inputs[(dist, n)][1]:
+                    failures += 1
+                    skip(lang["id"], algo["id"], dist, n, "error: wrong output")
+                    lines[key].append(f"{n}: WRONG")
+                    broken.add(key)
+                    continue
+                median = int(statistics.median(times))
+                results["timings"].append({"lang": lang["id"], "algo": algo["id"],
+                                           "dist": dist, "n": n, "medianNs": median,
+                                           "ns": times})
+                last[key] = (n, median / 1e9)
+                lines[key].append(f"{n}: {median / 1e6:.3f}ms")
+        for algo, dist in cells:
+            print(f"    {algo['id']:<18} {dist:<14} " + "  ".join(lines[(algo["id"], dist)]))
 
     if reference:
         print("  operation counts (instrumented reference)")
@@ -427,7 +637,7 @@ def cmd_bench(args) -> int:
 
     results.update({
         "generated": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-        "machine": machine_info(),
+        "machine": {**machine_info(), "benchmarkCores": placement},
         "config": {"sizes": sizes, "distributions": dists, "warmups": args.warmups,
                    "repeats": args.repeats, "seed": args.seed, "budgetSeconds": budget},
     })
@@ -510,6 +720,8 @@ def main(argv=None) -> int:
         p.add_argument("--budget", type=float,
                        help="skip a size when its predicted single-run time exceeds this many seconds")
         p.add_argument("--seed", type=int, default=42, help="input generator seed")
+        p.add_argument("--no-pin", action="store_true",
+                       help="do not restrict benchmark processes to the performance cores")
 
     common(sub.add_parser("build", help="compile the languages that need it"), algo=False)
     common(sub.add_parser("test", help="run tests/cases.json against every implementation"))

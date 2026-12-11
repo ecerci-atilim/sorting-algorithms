@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth for the algorithm catalog. Every implementation, in every language, must follow the pinned `variant` exactly so that metrics stay comparable across languages.",
+  "$comment": "Single source of truth for the algorithm catalog. Every implementation, in every language, must follow the pinned `variant` exactly so that metrics stay comparable across languages. `maxN` caps the benchmark sizes. `benchGrowth` overrides the growth exponent the benchmark uses to predict the next size's run time (default: 2 when the average time is n^2, otherwise 1.15).",
   "families": [
     { "id": "exchange", "name": "Exchange", "description": "Sort by repeatedly swapping out-of-order pairs." },
     { "id": "selection", "name": "Selection", "description": "Repeatedly select the next element and put it in its final place." },
@@ -23,6 +23,34 @@
       "variant": "Pass p (p = 0, 1, ...) compares a[j] and a[j+1] for j in [0, n-1-p) and swaps when a[j] > a[j+1]. Stop early after a pass with no swaps."
     },
     {
+      "id": "cocktail-shaker-sort",
+      "name": "Cocktail Shaker Sort",
+      "family": "exchange",
+      "comparison": true,
+      "time": { "best": "n", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": true,
+      "inPlace": true,
+      "adaptive": true,
+      "maxN": 10000,
+      "summary": "Bubble sort that alternates direction, so small values stuck near the end (turtles) travel as fast as large ones.",
+      "variant": "lo = 0, hi = n - 1. While lo < hi: forward pass compares a[j] and a[j+1] for j in [lo, hi) and swaps when a[j] > a[j+1]; then hi = hi - 1; stop if that pass made no swap. Backward pass compares a[j] and a[j+1] for j from hi - 1 down to lo and swaps when a[j] > a[j+1]; then lo = lo + 1; stop if that pass made no swap."
+    },
+    {
+      "id": "gnome-sort",
+      "name": "Gnome Sort",
+      "family": "exchange",
+      "comparison": true,
+      "time": { "best": "n", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": true,
+      "inPlace": true,
+      "adaptive": true,
+      "maxN": 10000,
+      "summary": "A garden gnome sorting flower pots: step forward while the two pots are in order, otherwise swap them and step back.",
+      "variant": "i = 0. While i < n: if i == 0 or a[i-1] <= a[i], then i = i + 1; otherwise swap a[i-1] and a[i], then i = i - 1. The plain version: after a swap the gnome walks back one step at a time, with no jump back to where it was."
+    },
+    {
       "id": "selection-sort",
       "name": "Selection Sort",
       "family": "selection",
@@ -35,6 +63,34 @@
       "maxN": 10000,
       "summary": "Finds the minimum of the unsorted suffix and swaps it to the front of that suffix.",
       "variant": "For i in [0, n-1): find the index m of the first minimum in a[i..n) (strict a[j] < a[m]); swap a[i] and a[m] only if m != i."
+    },
+    {
+      "id": "pancake-sort",
+      "name": "Pancake Sort",
+      "family": "selection",
+      "comparison": true,
+      "time": { "best": "n^2", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": false,
+      "inPlace": true,
+      "adaptive": false,
+      "maxN": 10000,
+      "summary": "Sorts with prefix reversals only, like a cook with a spatula: flip the largest pancake to the top, then flip the whole unsorted stack so it lands at the bottom.",
+      "variant": "The only change to the array is flip(k): reverse a[0..k] by swapping a[i] and a[k-i] for i < k-i. For size = n down to 2: m = index of the first maximum of a[0..size) (strict a[i] > a[m]); if m != size - 1: flip(m) unless m == 0, then flip(size - 1)."
+    },
+    {
+      "id": "cycle-sort",
+      "name": "Cycle Sort",
+      "family": "selection",
+      "comparison": true,
+      "time": { "best": "n^2", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": false,
+      "inPlace": true,
+      "adaptive": false,
+      "maxN": 10000,
+      "summary": "Follows the permutation's cycles and writes every value straight into its final slot: the fewest possible array writes, paid for with many comparisons.",
+      "variant": "For start in [0, n-1): item = a[start]; pos = start + the number of elements of a(start..n) smaller than item; if pos == start, go to the next start. Skip equal values: while item == a[pos], pos++. Exchange: write item into a[pos] and keep the old a[pos] as the new item. Then, while pos != start: recompute pos the same way for the new item, skip equal values, exchange. Each misplaced value is written exactly once."
     },
     {
       "id": "insertion-sort",
@@ -129,6 +185,19 @@
       "variant": "k = max - min + 1. count[a[i] - min]++; prefix sums so count[v] is the end position of value v; walk a from the end, output[--count[a[i] - min]] = a[i] (stable); copy output back into a. Needs a moderate value range: k counters are allocated."
     },
     {
+      "id": "pigeonhole-sort",
+      "name": "Pigeonhole Sort",
+      "family": "distribution",
+      "comparison": false,
+      "time": { "best": "n + k", "average": "n + k", "worst": "n + k" },
+      "space": "n + k",
+      "stable": true,
+      "inPlace": false,
+      "adaptive": false,
+      "summary": "One hole per possible value: drop every element into its hole, then empty the holes in order. Unlike counting sort it moves the elements themselves, not counts.",
+      "variant": "k = max - min + 1 holes, each an initially empty growable list of values. For i in [0, n): append a[i] to hole a[i] - min. Then walk the holes in key order and write their values back into a in the order they were appended (stable). Needs a moderate value range: k lists are allocated."
+    },
+    {
       "id": "radix-sort-lsd",
       "name": "Radix Sort (LSD, base 10)",
       "family": "distribution",
@@ -140,6 +209,21 @@
       "adaptive": false,
       "summary": "Sorts by the least significant digit first, one stable counting pass per digit.",
       "variant": "Base 10 on keys key(x) = x - min (always >= 0; use 64-bit arithmetic), computed on the fly so the array only ever holds input values. For exp = 1, 10, 100, ... while (max - min) / exp > 0: stable counting sort on digit (key / exp) % 10 into an output buffer (walk from the end), then copy the buffer back."
+    },
+    {
+      "id": "gravity-sort",
+      "name": "Gravity Sort (Bead Sort)",
+      "family": "distribution",
+      "comparison": false,
+      "time": { "best": "n m", "average": "n m", "worst": "n m" },
+      "space": "n + m",
+      "stable": false,
+      "inPlace": false,
+      "adaptive": false,
+      "maxN": 10000,
+      "benchGrowth": 2,
+      "summary": "An abacus on its side: every element is a row of beads, one rod per value level, and gravity pulls the beads toward the end of the array, one rod at a time from the top. The bars visibly pour to the right. Work grows with n times m = max - min, so it only suits small value ranges. Values are rebuilt from bead counts, not moved.",
+      "variant": "Keys key(x) = x - min (>= 0, so negatives work); m = max - min; keep a copy of the keys and count them: cnt[v] = the number of keys equal to v, for v in [0, m]. a[i] always holds min + the number of beads in row i, so a starts unchanged. c = 0. For each rod t from m - 1 down to 0 (top layer first): c = c + cnt[t + 1], now the number of keys > t, the beads on rod t. Then for i in [0, n): row i loses its bead on rod t if key[i] > t and gains one if i >= n - c; when exactly one of the two holds, read a[i] and write a[i] - 1 or a[i] + 1. After rod 0 the array is sorted."
     }
   ]
 }

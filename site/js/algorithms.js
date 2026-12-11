@@ -98,6 +98,28 @@
         },
       };
     }
+
+    // `size` growable lists (pigeonhole sort's holes). An append counts as one
+    // auxiliary write and reading an item as one auxiliary read; k is the list.
+    lists(size) {
+      const tracer = this;
+      const data = Array.from({ length: size }, () => []);
+      return {
+        push(k, v) {
+          tracer.counts.auxWrites++;
+          tracer.emit(OP.AUX_WRITE, k, 0);
+          data[k].push(v);
+        },
+        length(k) {
+          return data[k].length;
+        },
+        get(k, i) {
+          tracer.counts.auxReads++;
+          tracer.emit(OP.AUX_READ, k, 0);
+          return data[k][i];
+        },
+      };
+    }
   }
 
   // Reads every element once and returns [min, max] (two comparisons per element).
@@ -127,6 +149,43 @@
       }
     },
 
+    "cocktail-shaker-sort"(A) {
+      let lo = 0;
+      let hi = A.n - 1;
+      while (lo < hi) {
+        let swapped = false;
+        for (let j = lo; j < hi; j++) {
+          if (A.cmp(A.get(j), A.get(j + 1), j, j + 1) > 0) {
+            A.swap(j, j + 1);
+            swapped = true;
+          }
+        }
+        hi--;
+        if (!swapped) break;
+        swapped = false;
+        for (let j = hi - 1; j >= lo; j--) {
+          if (A.cmp(A.get(j), A.get(j + 1), j, j + 1) > 0) {
+            A.swap(j, j + 1);
+            swapped = true;
+          }
+        }
+        lo++;
+        if (!swapped) break;
+      }
+    },
+
+    "gnome-sort"(A) {
+      let i = 0;
+      while (i < A.n) {
+        if (i === 0 || A.cmp(A.get(i - 1), A.get(i), i - 1, i) <= 0) {
+          i++;
+        } else {
+          A.swap(i - 1, i);
+          i--;
+        }
+      }
+    },
+
     "selection-sort"(A) {
       const n = A.n;
       for (let i = 0; i < n - 1; i++) {
@@ -140,6 +199,53 @@
           }
         }
         if (m !== i) A.swap(i, m);
+      }
+    },
+
+    "pancake-sort"(A) {
+      const flip = (k) => {
+        for (let i = 0, j = k; i < j; i++, j--) A.swap(i, j);
+      };
+      for (let size = A.n; size > 1; size--) {
+        let m = 0;
+        let max = A.get(0);
+        for (let i = 1; i < size; i++) {
+          const x = A.get(i);
+          if (A.cmp(x, max, i, m) > 0) {
+            m = i;
+            max = x;
+          }
+        }
+        if (m !== size - 1) {
+          if (m !== 0) flip(m);
+          flip(size - 1);
+        }
+      }
+    },
+
+    "cycle-sort"(A) {
+      const n = A.n;
+      for (let start = 0; start < n - 1; start++) {
+        let item = A.get(start);
+        // Final position of item: start plus the number of smaller values after start.
+        const place = () => {
+          let pos = start;
+          for (let i = start + 1; i < n; i++) if (A.cmp(A.get(i), item, i, -1) < 0) pos++;
+          return pos;
+        };
+        let pos = place();
+        if (pos === start) continue;
+        while (A.cmp(item, A.get(pos), -1, pos) === 0) pos++;
+        let held = A.get(pos);
+        A.set(pos, item);
+        item = held;
+        while (pos !== start) {
+          pos = place();
+          while (A.cmp(item, A.get(pos), -1, pos) === 0) pos++;
+          held = A.get(pos);
+          A.set(pos, item);
+          item = held;
+        }
       }
     },
 
@@ -295,6 +401,22 @@
       for (let i = 0; i < n; i++) A.set(i, out.get(i));
     },
 
+    "pigeonhole-sort"(A) {
+      const n = A.n;
+      if (n < 2) return;
+      const [lo, hi] = minMax(A);
+      const k = hi - lo + 1;
+      const holes = A.lists(k);
+      for (let i = 0; i < n; i++) {
+        const x = A.get(i);
+        holes.push(x - lo, x);
+      }
+      let out = 0;
+      for (let h = 0; h < k; h++) {
+        for (let j = 0; j < holes.length(h); j++) A.set(out++, holes.get(h, j));
+      }
+    },
+
     "radix-sort-lsd"(A) {
       const n = A.n;
       if (n < 2) return;
@@ -317,6 +439,29 @@
           out.set(c, x);
         }
         for (let i = 0; i < n; i++) A.set(i, out.get(i));
+      }
+    },
+
+    "gravity-sort"(A) {
+      const n = A.n;
+      if (n < 2) return;
+      const [lo, hi] = minMax(A);
+      const keys = A.aux(n);
+      const cnt = A.aux(hi - lo + 1); // cnt[v] = number of keys equal to v
+      for (let i = 0; i < n; i++) {
+        const k = A.get(i) - lo;
+        keys.set(i, k);
+        cnt.set(k, cnt.get(k) + 1);
+      }
+      // a[i] = lo + beads in row i throughout; drop rod t, top layer first.
+      let c = 0; // beads on rod t = keys > t
+      for (let t = hi - lo - 1; t >= 0; t--) {
+        c += cnt.get(t + 1);
+        for (let i = 0; i < n; i++) {
+          const loses = keys.get(i) > t;
+          const gains = i >= n - c;
+          if (loses !== gains) A.set(i, A.get(i) + (gains ? 1 : -1));
+        }
       }
     },
   };

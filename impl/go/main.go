@@ -15,16 +15,22 @@ import (
 
 // Add a new algorithm: sorts/<algorithm_id>.go and a row here.
 var algorithms = map[string]func([]int64){
-	"bubble-sort":      sorts.BubbleSort,
-	"selection-sort":   sorts.SelectionSort,
-	"insertion-sort":   sorts.InsertionSort,
-	"shell-sort":       sorts.ShellSort,
-	"comb-sort":        sorts.CombSort,
-	"merge-sort":       sorts.MergeSort,
-	"quick-sort-hoare": sorts.QuickSortHoare,
-	"heap-sort":        sorts.HeapSort,
-	"counting-sort":    sorts.CountingSort,
-	"radix-sort-lsd":   sorts.RadixSortLSD,
+	"bubble-sort":          sorts.BubbleSort,
+	"cocktail-shaker-sort": sorts.CocktailShakerSort,
+	"gnome-sort":           sorts.GnomeSort,
+	"selection-sort":       sorts.SelectionSort,
+	"pancake-sort":         sorts.PancakeSort,
+	"cycle-sort":           sorts.CycleSort,
+	"insertion-sort":       sorts.InsertionSort,
+	"shell-sort":           sorts.ShellSort,
+	"comb-sort":            sorts.CombSort,
+	"merge-sort":           sorts.MergeSort,
+	"quick-sort-hoare":     sorts.QuickSortHoare,
+	"heap-sort":            sorts.HeapSort,
+	"counting-sort":        sorts.CountingSort,
+	"pigeonhole-sort":      sorts.PigeonholeSort,
+	"radix-sort-lsd":       sorts.RadixSortLSD,
+	"gravity-sort":         sorts.GravitySort,
 }
 
 func fail(format string, args ...any) {

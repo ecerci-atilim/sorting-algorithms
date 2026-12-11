@@ -17,7 +17,11 @@ using Sort = void (*)(std::vector<std::int64_t>&);
 
 static const std::map<std::string, Sort> ALGORITHMS = {
     {"bubble-sort", sortlab::bubble_sort},
+    {"cocktail-shaker-sort", sortlab::cocktail_shaker_sort},
+    {"gnome-sort", sortlab::gnome_sort},
     {"selection-sort", sortlab::selection_sort},
+    {"pancake-sort", sortlab::pancake_sort},
+    {"cycle-sort", sortlab::cycle_sort},
     {"insertion-sort", sortlab::insertion_sort},
     {"shell-sort", sortlab::shell_sort},
     {"comb-sort", sortlab::comb_sort},
@@ -25,7 +29,9 @@ static const std::map<std::string, Sort> ALGORITHMS = {
     {"quick-sort-hoare", sortlab::quick_sort_hoare},
     {"heap-sort", sortlab::heap_sort},
     {"counting-sort", sortlab::counting_sort},
+    {"pigeonhole-sort", sortlab::pigeonhole_sort},
     {"radix-sort-lsd", sortlab::radix_sort_lsd},
+    {"gravity-sort", sortlab::gravity_sort},
 };
 
 int main(int argc, char** argv) {

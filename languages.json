@@ -1,5 +1,5 @@
 {
-  "$comment": "Language catalog. Every command is an argument list run with `dir` as the working directory (no shell). `$PYTHON` is replaced by the interpreter running tools/sortlab.py. Arguments containing * are glob-expanded by the orchestrator. On Windows a relative executable path also matches `<path>.exe`.",
+  "$comment": "Language catalog. Every command is an argument list run with `dir` as the working directory (no shell). `$PYTHON` is replaced by the interpreter running tools/sortlab.py. Arguments containing * are glob-expanded by the orchestrator. On Windows a relative executable path also matches `<path>.exe`. A language that is slow to start can give `batch` instead of `run`: one process runs every job listed in the file `$JOBS` (see run_batch in tools/sortlab.py).",
   "languages": [
     {
       "id": "python",
@@ -66,6 +66,18 @@
       "build": ["go", "build", "-o", "build/", "."],
       "run": ["build/sortlab"],
       "version": ["go", "version"]
+    },
+    {
+      "id": "matlab",
+      "name": "MATLAB",
+      "dir": "impl/matlab",
+      "srcDir": "sorts",
+      "ext": ".m",
+      "requires": ["matlab"],
+      "build": null,
+      "run": null,
+      "batch": ["matlab", "-batch", "sortlab_batch('$JOBS')"],
+      "version": ["matlab", "-batch", "disp(['MATLAB ' version])"]
     },
     {
       "id": "reference",
