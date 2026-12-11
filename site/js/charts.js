@@ -15,6 +15,39 @@
     return el;
   }
 
+  // ------------------------------------------------------------------ markers
+
+  // A series is identified by hue x shape: there are 8 hues, and entries that
+  // share one (a second toolchain for the same source, or a close relative)
+  // differ in marker shape. Each shape fits an 11px box centred on (x, y).
+  const MARKERS = {
+    circle: (x, y) => `M${x - 4.5},${y}a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z`,
+    diamond: (x, y) => `M${x},${y - 5.5}L${x + 5.5},${y}L${x},${y + 5.5}L${x - 5.5},${y}Z`,
+    triangle: (x, y) => `M${x},${y - 5}L${x + 5.5},${y + 4.5}L${x - 5.5},${y + 4.5}Z`,
+  };
+
+  function markerPath(shape, x, y) {
+    return (MARKERS[shape] || MARKERS.circle)(x, y);
+  }
+
+  /** The marker drawn at 12 x 12 for keys in legends, tooltips and tables. hollow: outline only. */
+  function markerIcon(shape, color, opts = {}) {
+    const svg = svgEl("svg", { width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": "true",
+      class: opts.className || "marker" });
+    svg.appendChild(svgEl("path", { d: markerPath(shape, 6, 6) }, opts.hollow
+      ? { fill: "none", stroke: "var(--axis)", strokeWidth: "1.5" }
+      : { fill: color }));
+    return svg;
+  }
+
+  /** A legend key: a short line through the marker. */
+  function legendKey(shape, color) {
+    const svg = svgEl("svg", { width: 24, height: 12, viewBox: "0 0 24 12", "aria-hidden": "true", class: "key" });
+    svg.appendChild(svgEl("line", { x1: 0, x2: 24, y1: 6, y2: 6, "stroke-width": 2 }, { stroke: color }));
+    svg.appendChild(svgEl("path", { d: markerPath(shape, 12, 6) }, { fill: color }));
+    return svg;
+  }
+
   // ------------------------------------------------------------------ formatting
 
   function trim(v) {
@@ -65,7 +98,7 @@
       }
       return this.el;
     },
-    /** rows: [{ value, label, color? }] - the value leads, the label follows. */
+    /** rows: [{ value, label, color?, marker? }] - the value leads, the label follows. */
     show(clientX, clientY, title, rows) {
       const el = this.ensure();
       el.textContent = "";
@@ -78,7 +111,9 @@
       for (const r of rows) {
         const row = document.createElement("div");
         row.className = "row";
-        if (r.color) {
+        if (r.color && r.marker) {
+          row.appendChild(markerIcon(r.marker, r.color));
+        } else if (r.color) {
           const key = document.createElement("i");
           key.className = "key";
           key.style.background = r.color;
@@ -111,7 +146,7 @@
 
   /**
    * Log-log line chart.
-   * opts.series: [{ name, color, points: [{ x, y }] }]  (y > 0)
+   * opts.series: [{ name, color, marker?, points: [{ x, y }] }]  (y > 0; marker: see MARKERS)
    * opts.xValues: the x positions (sorted), opts.formatX / opts.formatY,
    * opts.xTitle / opts.yTitle, opts.height.
    */
@@ -136,10 +171,7 @@
       legend.className = "legend";
       for (const s of series) {
         const item = document.createElement("span");
-        const key = document.createElement("i");
-        key.className = "key";
-        key.style.background = s.color;
-        item.append(key, document.createTextNode(s.name));
+        item.append(legendKey(s.marker, s.color), document.createTextNode(s.name));
         legend.appendChild(item);
       }
       container.appendChild(legend);
@@ -192,16 +224,20 @@
       svg.appendChild(t);
     }
 
-    // lines, end markers
+    // lines, then a marker on every point (the shape tells apart series that share a hue)
     const ends = [];
-    for (const s of series) {
-      const pts = s.points.slice().sort((a, b) => a.x - b.x);
+    const sorted = series.map((s) => ({ s, pts: s.points.slice().sort((a, b) => a.x - b.x) }));
+    for (const { s, pts } of sorted) {
       const d = pts.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join("");
       svg.appendChild(svgEl("path", { d, fill: "none", "stroke-width": 2, "stroke-linejoin": "round",
         "stroke-linecap": "round" }, { stroke: s.color }));
+    }
+    for (const { s, pts } of sorted) {
+      for (const p of pts) {
+        svg.appendChild(svgEl("path", { d: markerPath(s.marker, X(p.x), Y(p.y)), "stroke-width": 2,
+          "paint-order": "stroke" }, { fill: s.color, stroke: "var(--surface-1)" }));
+      }
       const last = pts[pts.length - 1];
-      svg.appendChild(svgEl("circle", { cx: X(last.x), cy: Y(last.y), r: 4, "stroke-width": 2 },
-        { fill: s.color, stroke: "var(--surface-1)" }));
       ends.push({ name: s.name, x: X(last.x), y: Y(last.y) });
     }
     // end labels only where they sit well apart (otherwise the legend carries identity)
@@ -233,7 +269,8 @@
       cross.setAttribute("visibility", "visible");
       const rows = series.map((s) => {
         const p = s.points.find((q) => q.x === best);
-        return { value: p ? opts.formatY(p.y) : (s.missingText || "–"), label: s.name, color: s.color, y: p ? p.y : Infinity };
+        return { value: p ? opts.formatY(p.y) : (s.missingText || "–"), label: s.name, color: s.color,
+          marker: s.marker, y: p ? p.y : Infinity };
       }).sort((a, b) => a.y - b.y);
       tooltip.show(ev.clientX, ev.clientY, (opts.tooltipTitle || ((x) => `x = ${x}`))(best), rows);
     });
@@ -245,5 +282,5 @@
     container.appendChild(svg);
   }
 
-  root.SortLabCharts = { lineChart, tooltip, formatDuration, formatInt, formatCompact, rampColor, RAMP };
+  root.SortLabCharts = { lineChart, tooltip, markerIcon, formatDuration, formatInt, formatCompact, rampColor, RAMP };
 })(typeof self !== "undefined" ? self : this);

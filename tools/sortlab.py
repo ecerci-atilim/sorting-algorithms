@@ -20,6 +20,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import statistics
 import struct
@@ -34,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS_FILE = ROOT / "results" / "latest.json"
 INPUTS_DIR = ROOT / "bench" / "inputs"
 SITE_DATA_FILE = ROOT / "site" / "data.js"
+SPEED_FILE = ROOT / "bench" / "speed-check.json"  # git-ignored: this machine's best loop time
 
 DISTRIBUTIONS = ["random", "sorted", "reversed", "nearly-sorted", "few-unique"]
 FULL_SIZES = [100, 1000, 10000, 100000]
@@ -71,8 +73,23 @@ def is_implemented(lang: dict, algo_id: str) -> bool:
     return path is not None and path.exists()
 
 
+def _natural(text: str) -> list:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+
+
+def find_tool(lang: dict, name: str) -> str | None:
+    """Full path of a tool: the language's `toolDirs` globs first (newest match
+    first, so a JDK's `java` wins over an older one on PATH), then PATH."""
+    for pattern in lang.get("toolDirs", []):
+        for folder in sorted(glob.glob(os.path.expandvars(pattern)), key=_natural, reverse=True):
+            hit = shutil.which(name, path=folder)
+            if hit:
+                return hit
+    return shutil.which(name)
+
+
 def missing_tools(lang: dict) -> list[str]:
-    return [tool for tool in lang.get("requires", []) if shutil.which(tool) is None]
+    return [tool for tool in lang.get("requires", []) if find_tool(lang, tool) is None]
 
 
 def select(items: list[dict], wanted: list[str] | None, kind: str) -> list[dict]:
@@ -87,8 +104,9 @@ def select(items: list[dict], wanted: list[str] | None, kind: str) -> list[dict]
 
 # --------------------------------------------------------------------------- processes
 
-def expand_command(cmd: list[str], cwd: Path) -> list[str]:
-    """Substitute $PYTHON, expand globs and make a relative executable absolute."""
+def expand_command(cmd: list[str], cwd: Path, lang: dict | None = None) -> list[str]:
+    """Substitute $PYTHON, expand globs, make a relative executable absolute and
+    look a bare one up with find_tool."""
     out: list[str] = []
     for arg in cmd:
         if arg == "$PYTHON":
@@ -106,6 +124,8 @@ def expand_command(cmd: list[str], cwd: Path) -> list[str]:
         if os.name == "nt" and not path.exists():
             path = path.with_name(path.name + ".exe")
         out[0] = str(path)
+    elif lang is not None and cmd[0] != "$PYTHON":
+        out[0] = find_tool(lang, exe) or exe
     return out
 
 
@@ -153,7 +173,7 @@ def run_impl(lang: dict, algo_id: str, input_path: Path, warmups: int, repeats: 
     Returns (times_ns, output_values, extra_line_or_None).
     """
     cwd = ROOT / lang["dir"]
-    cmd = expand_command(lang["run"], cwd) + [algo_id, str(input_path), str(warmups), str(repeats)]
+    cmd = expand_command(lang["run"], cwd, lang) + [algo_id, str(input_path), str(warmups), str(repeats)]
     try:
         proc = run_process(cmd, cwd, timeout)
     except subprocess.TimeoutExpired as exc:
@@ -179,7 +199,7 @@ def run_batch(lang: dict, jobs: list[tuple], timeout: float) -> list:
             "\t".join([algo_id, str(path), str(warmups), str(repeats), str(out)]) + "\n"
             for (algo_id, path, warmups, repeats), out in zip(jobs, outs)), encoding="utf-8")
         literal = str(jobs_file).replace("'", "''")
-        cmd = [arg.replace("$JOBS", literal) for arg in expand_command(lang["batch"], cwd)]
+        cmd = [arg.replace("$JOBS", literal) for arg in expand_command(lang["batch"], cwd, lang)]
         try:
             proc = run_process(cmd, cwd, timeout)
             crash = None
@@ -231,13 +251,17 @@ def build_language(lang: dict) -> bool:
         return True
     cwd = ROOT / lang["dir"]
     (cwd / "build").mkdir(exist_ok=True)
-    cmd = expand_command(lang["build"], cwd)
+    cmd = expand_command(lang["build"], cwd, lang)
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         print(f"  {lang['id']}: BUILD FAILED\n{proc.stderr or proc.stdout}")
         return False
-    if proc.stderr.strip():
-        print(f"  {lang['id']}: build warnings:\n{proc.stderr}")
+    # Compilers warn on stderr; MSBuild (dotnet) writes "file(line,col): warning CS0168: ..." to stdout.
+    # MSBuild repeats each warning in its summary, hence dict.fromkeys.
+    warnings = proc.stderr.strip() or "\n".join(dict.fromkeys(
+        line.strip() for line in proc.stdout.splitlines() if re.search(r": warning [A-Z]+\d+", line)))
+    if warnings:
+        print(f"  {lang['id']}: build warnings:\n{warnings}")
     return True
 
 
@@ -305,7 +329,14 @@ def cmd_test(args) -> int:
             for lang in langs:
                 planned = [(algo, [c for c in cases if algo["id"] not in c.get("skip", [])])
                            for algo in algos if is_implemented(lang, algo["id"])]
-                if lang.get("batch"):
+                if lang.get("batch") and lang.get("parallelTests"):
+                    # Cheap to start but slow to run: one batch per algorithm, in parallel.
+                    for algo, applicable in planned:
+                        batch = pool.submit(run_jobs, lang,
+                                            [(algo["id"], c["path"], 0, 1) for c in applicable],
+                                            60, 900)
+                        rows.append((lang, algo, applicable, lambda b=batch: b.result()))
+                elif lang.get("batch"):
                     jobs = [(algo["id"], c["path"], 0, 1) for algo, applicable in planned
                             for c in applicable]
                     batch = pool.submit(run_jobs, lang, jobs, 60, 600)
@@ -486,6 +517,58 @@ def pin_to_performance_cores(enabled: bool) -> str:
     return f"performance cores only: {len(cpus)} of {total} logical CPUs"
 
 
+def speed_check_seconds() -> float:
+    """Best of 5 runs of a fixed pure-Python loop: how fast this core is right now."""
+    best = float("inf")
+    for _ in range(5):
+        start = time.perf_counter()
+        x = 0
+        for i in range(200_000):
+            x += i * i
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def wait_for_full_speed(limit: float = 600.0) -> None:
+    """Wait while the CPU runs clearly slower than it can.
+
+    After a few minutes of load on every core (the tests), this machine kept its
+    cores about 3x slower for a minute or more: a C merge sort at n = 10,000 took
+    1.25-1.49 ms instead of 0.48-0.57 ms. Before each language, a fixed loop is
+    compared with the fastest time seen on this machine (kept in SPEED_FILE), and
+    the benchmark waits while it is more than 25% slower, for at most `limit` s.
+    """
+    key = f"{platform.python_implementation()} {platform.python_version()}"
+    best = None
+    try:
+        saved = json.loads(SPEED_FILE.read_text(encoding="utf-8"))
+        if saved.get("python") == key:
+            best = saved["seconds"]
+    except (OSError, ValueError, KeyError):
+        pass
+    started = time.monotonic()
+    waited = False
+    while True:
+        now = speed_check_seconds()
+        if best is None or now < best:
+            best = now
+            SPEED_FILE.parent.mkdir(parents=True, exist_ok=True)
+            SPEED_FILE.write_text(json.dumps({"python": key, "seconds": best}) + "\n", encoding="utf-8")
+        if now <= best * 1.25:
+            break
+        if time.monotonic() - started > limit:
+            print(f"    still {now / best:.1f}x slower than usual after {limit:.0f}s; measuring anyway",
+                  flush=True)
+            return
+        if not waited:
+            print(f"    CPU {now / best:.1f}x slower than usual (heat or power limit); waiting",
+                  flush=True)
+            waited = True
+        time.sleep(5)
+    if waited:
+        print(f"    back to full speed after {time.monotonic() - started:.0f}s", flush=True)
+
+
 def machine_info() -> dict:
     # Deliberately no hostname, user name or paths.
     return {
@@ -500,7 +583,7 @@ def toolchain_info(lang: dict) -> dict:
     info = {"version": "unknown", "flags": ""}
     try:
         cwd = ROOT / lang["dir"]
-        proc = run_process(expand_command(lang["version"], cwd), cwd, timeout=180)
+        proc = run_process(expand_command(lang["version"], cwd, lang), cwd, timeout=180)
         text = (proc.stdout or proc.stderr).strip()
         info["version"] = text.splitlines()[0] if text else "unknown"
     except Exception:
@@ -556,6 +639,7 @@ def cmd_bench(args) -> int:
     failures = 0
     runs_per_cell = args.warmups + args.repeats
     for lang in timed:
+        wait_for_full_speed()
         results["toolchains"][lang["id"]] = toolchain_info(lang)
         print(f"  {lang['name']}  ({results['toolchains'][lang['id']]['version']})", flush=True)
         # One round per size, smallest first: a size is skipped when the previous
@@ -661,6 +745,8 @@ def cmd_site(args) -> int:
     langs = [l for l in all_languages() if not l.get("internal")]
     sources: dict[str, dict[str, dict]] = {}
     for lang in langs:
+        if lang.get("sameSourceAs"):
+            continue  # the page shows the other entry's files
         for algo in catalog["algorithms"]:
             path = source_path(lang, algo["id"])
             if path and path.exists():
@@ -672,8 +758,9 @@ def cmd_site(args) -> int:
         "generated": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "families": catalog["families"],
         "algorithms": catalog["algorithms"],
-        "languages": [{"id": l["id"], "name": l["name"], "ext": l["ext"],
-                       "dir": l["dir"]} for l in langs],
+        "languages": [{"id": l["id"], "name": l["name"], "ext": l["ext"], "dir": l["dir"],
+                       "color": l["color"], "marker": l["marker"],
+                       "sameSourceAs": l.get("sameSourceAs")} for l in langs],
         "distributions": DISTRIBUTIONS,
         "sources": sources,
         "results": load_results() if RESULTS_FILE.exists() else None,

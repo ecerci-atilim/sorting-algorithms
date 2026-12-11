@@ -1,9 +1,11 @@
 {
-  "$comment": "Language catalog. Every command is an argument list run with `dir` as the working directory (no shell). `$PYTHON` is replaced by the interpreter running tools/sortlab.py. Arguments containing * are glob-expanded by the orchestrator. On Windows a relative executable path also matches `<path>.exe`. A language that is slow to start can give `batch` instead of `run`: one process runs every job listed in the file `$JOBS` (see run_batch in tools/sortlab.py).",
+  "$comment": "Language catalog. Every command is an argument list run with `dir` as the working directory (no shell). `$PYTHON` is replaced by the interpreter running tools/sortlab.py. Arguments containing * are glob-expanded by the orchestrator. On Windows a relative executable path also matches `<path>.exe`. Tools are looked up in the `toolDirs` globs first (newest match first), then on PATH. A language that is slow to start can give `batch` instead of, or next to, `run`: one process runs every job listed in the file `$JOBS` (see run_batch in tools/sortlab.py); with `parallelTests` the tests start one such process per algorithm. `sameSourceAs` marks a second toolchain for another entry's source files. `color` (1-8, the page's series colors) and `marker` (circle, diamond, triangle) identify the language on the page; entries that share a color are related.",
   "languages": [
     {
       "id": "python",
       "name": "Python",
+      "color": 1,
+      "marker": "circle",
       "dir": "impl/python",
       "srcDir": "sorts",
       "ext": ".py",
@@ -15,6 +17,8 @@
     {
       "id": "javascript",
       "name": "JavaScript",
+      "color": 2,
+      "marker": "circle",
       "dir": "impl/javascript",
       "srcDir": "sorts",
       "ext": ".js",
@@ -26,6 +30,8 @@
     {
       "id": "c",
       "name": "C",
+      "color": 3,
+      "marker": "circle",
       "dir": "impl/c",
       "srcDir": "sorts",
       "ext": ".c",
@@ -35,8 +41,24 @@
       "version": ["gcc", "--version"]
     },
     {
+      "id": "c-clang",
+      "name": "C (Clang)",
+      "color": 3,
+      "marker": "diamond",
+      "sameSourceAs": "c",
+      "dir": "impl/c",
+      "srcDir": "sorts",
+      "ext": ".c",
+      "requires": ["clang"],
+      "build": ["clang", "-O2", "-std=c11", "-Wall", "-Wextra", "-static", "-o", "build/sortlab-clang", "run.c", "sorts/*.c"],
+      "run": ["build/sortlab-clang"],
+      "version": ["clang", "--version"]
+    },
+    {
       "id": "cpp",
       "name": "C++",
+      "color": 4,
+      "marker": "circle",
       "dir": "impl/cpp",
       "srcDir": "sorts",
       "ext": ".cpp",
@@ -46,8 +68,24 @@
       "version": ["g++", "--version"]
     },
     {
+      "id": "cpp-clang",
+      "name": "C++ (Clang)",
+      "color": 4,
+      "marker": "diamond",
+      "sameSourceAs": "cpp",
+      "dir": "impl/cpp",
+      "srcDir": "sorts",
+      "ext": ".cpp",
+      "requires": ["clang++"],
+      "build": ["clang++", "-O2", "-std=c++17", "-Wall", "-Wextra", "-static", "-o", "build/sortlab-clang", "run.cpp", "sorts/*.cpp"],
+      "run": ["build/sortlab-clang"],
+      "version": ["clang++", "--version"]
+    },
+    {
       "id": "rust",
       "name": "Rust",
+      "color": 5,
+      "marker": "circle",
       "dir": "impl/rust",
       "srcDir": "src/sorts",
       "ext": ".rs",
@@ -59,6 +97,8 @@
     {
       "id": "go",
       "name": "Go",
+      "color": 6,
+      "marker": "circle",
       "dir": "impl/go",
       "srcDir": "sorts",
       "ext": ".go",
@@ -68,8 +108,37 @@
       "version": ["go", "version"]
     },
     {
+      "id": "java",
+      "name": "Java",
+      "color": 8,
+      "marker": "circle",
+      "dir": "impl/java",
+      "srcDir": "sorts",
+      "ext": ".java",
+      "requires": ["javac", "java"],
+      "toolDirs": ["C:/Program Files/Eclipse Adoptium/jdk-*/bin", "%USERPROFILE%/.vscode/extensions/redhat.java-*/jre/*/bin"],
+      "build": ["javac", "-d", "build", "-encoding", "UTF-8", "SortLab.java", "sorts/*.java"],
+      "run": ["java", "-cp", "build", "SortLab"],
+      "version": ["java", "-version"]
+    },
+    {
+      "id": "csharp",
+      "name": "C#",
+      "color": 8,
+      "marker": "diamond",
+      "dir": "impl/csharp",
+      "srcDir": "sorts",
+      "ext": ".cs",
+      "requires": ["dotnet"],
+      "build": ["dotnet", "build", "SortLab.csproj", "-c", "Release", "-o", "build", "--nologo", "-v", "quiet"],
+      "run": ["build/SortLab"],
+      "version": ["build/SortLab", "--version"]
+    },
+    {
       "id": "matlab",
       "name": "MATLAB",
+      "color": 7,
+      "marker": "circle",
       "dir": "impl/matlab",
       "srcDir": "sorts",
       "ext": ".m",
@@ -78,6 +147,39 @@
       "run": null,
       "batch": ["matlab", "-batch", "sortlab_batch('$JOBS')"],
       "version": ["matlab", "-batch", "disp(['MATLAB ' version])"]
+    },
+    {
+      "id": "octave",
+      "name": "Octave",
+      "color": 7,
+      "marker": "diamond",
+      "sameSourceAs": "matlab",
+      "dir": "impl/matlab",
+      "srcDir": "sorts",
+      "ext": ".m",
+      "requires": ["octave-cli"],
+      "toolDirs": ["C:/Program Files/GNU Octave/Octave-*/mingw64/bin"],
+      "build": null,
+      "run": null,
+      "parallelTests": true,
+      "batch": ["octave-cli", "--quiet", "--no-init-file", "--eval", "sortlab_batch('$JOBS')"],
+      "version": ["octave-cli", "--version"]
+    },
+    {
+      "id": "julia",
+      "name": "Julia",
+      "color": 7,
+      "marker": "triangle",
+      "dir": "impl/julia",
+      "srcDir": "sorts",
+      "ext": ".jl",
+      "requires": ["julia"],
+      "toolDirs": ["%LOCALAPPDATA%/Programs/Julia-*/bin", "C:/Program Files/Julia-*/bin"],
+      "build": null,
+      "run": ["julia", "--startup-file=no", "run.jl"],
+      "parallelTests": true,
+      "batch": ["julia", "--startup-file=no", "run.jl", "--batch", "$JOBS"],
+      "version": ["julia", "--version"]
     },
     {
       "id": "reference",

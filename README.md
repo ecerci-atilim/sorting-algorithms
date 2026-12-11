@@ -7,13 +7,17 @@ HTML page that lists, compares and animates them.
 | | |
 |---|---|
 | Algorithms | bubble, cocktail shaker, gnome, selection, pancake, cycle, insertion, shell, comb, merge, quick (Hoare), heap, counting, pigeonhole, radix (LSD), gravity (bead) |
-| Languages | Python, JavaScript, C, C++, Rust, Go, MATLAB |
+| Languages | Python, JavaScript, C, C++, Rust, Go, Java, C#, Julia, MATLAB, GNU Octave; C and C++ also built with Clang |
 | Views | catalog, algorithm × language coverage, benchmark heatmap, per-algorithm charts, visualizer (bars, color bars, dots, spiral, circle, chords, ring, mesh; optional sound) |
 
 ## Quick start
 
-Needs Python 3.10+. Each language is used only if its toolchain is on `PATH`
-(`node`, `gcc`, `g++`, `cargo`, `go`, `matlab`); missing ones are skipped.
+Needs Python 3.10+. Each language is used only if its toolchain is found
+(`node`, `gcc`, `g++`, `clang`, `clang++`, `cargo`, `go`, `javac` + `java`,
+`dotnet`, `julia`, `matlab`, `octave-cli`); missing ones are skipped. Tools are
+looked up on `PATH`, and for some languages first in their usual install folders
+(`toolDirs` in `languages.json`), so a JDK wins over an older Java runtime on
+`PATH` and Octave and Julia work without being added to it.
 
 ```sh
 python tools/sortlab.py test            # build + run tests/cases.json against every implementation
@@ -45,7 +49,7 @@ site/                  the HTML page; site/data.js is generated
 
 ## Pinned variants
 
-"Quick sort" in seven languages is seven different algorithms unless the details
+"Quick sort" in eleven languages is eleven different algorithms unless the details
 are fixed. Every entry in `algorithms.json` has a `variant` field that fixes
 them (pivot rule, partition scheme, gap sequence, buffer handling, ...), and
 every implementation follows it. That is what makes timings and counts
@@ -89,20 +93,35 @@ test, or of one benchmark size, to a tab-separated jobs file (algorithm id, inpu
 file, warmups, repeats, output file) and starts MATLAB once. Each output file gets
 what stdout would hold, or a line starting with `error:`; there are no exit codes
 per job. By hand, `sortlab_run heap-sort input.txt 1 3` in MATLAB runs one job and
-prints the result.
+prints the result. Octave runs the same `.m` files the same way, and Julia, which
+compiles every function on its first call, uses batch mode too (`julia run.jl
+--batch <jobs>`; `julia run.jl <id> <file> <warmups> <repeats>` runs one job).
+Octave and Julia are slow to run rather than to start, so their tests start one
+batch per algorithm in parallel (`parallelTests`).
 
 ## Adding things
 
 **An algorithm:** add an entry (with a precise `variant`) to `algorithms.json`,
 then one file per language named after the id with dashes turned into
-underscores, register it in that language's runner (C, C++, Rust and Go keep a
-small table; Python, JavaScript and MATLAB load the file by name), and add an
+underscores, register it in that language's runner (C, C++, Rust, Go, Java, C#
+and Julia keep a small table; Python, JavaScript and MATLAB/Octave load the file
+by name), and add an
 instrumented version to `site/js/algorithms.js`. Run `test`.
 
 **A language:** create `impl/<language>/` with a runner that follows the
 contract and a source folder with one file per algorithm, then add an entry
 to `languages.json` (`dir`, `srcDir`, `ext`, `requires`, `build`, `run` or
-`batch`, `version`). The orchestrator, tests, benchmarks and site pick it up from there.
+`batch`, `version`, and for the page `color` and `marker`). The orchestrator,
+tests, benchmarks and site pick it up from there. **Another toolchain for
+existing files** (like C (Clang) or Octave) is an entry with the same `dir` and
+`sameSourceAs`; it is built, tested and timed separately, and the page shows the
+original's source.
+
+**Colors on the page.** The page has 8 series colors and more languages than
+that, so a language is identified by color and marker shape together: a second
+toolchain for the same files keeps the original's color with another marker
+(C and C (Clang), C++ and C++ (Clang), MATLAB and Octave), and so do close
+relatives (Java and C#; Julia next to MATLAB and Octave).
 
 **A visualizer view:** add a drawing function to `RENDERERS` and an entry to
 `MODES` in `site/js/viz.js`. The tones live in `site/js/sound.js`: each frame the
@@ -122,14 +141,25 @@ player hands it the values touched since the last frame, scaled to 0..1.
   the faster version in the background. Without help, the first jobs of each
   session were measured several times slower than the ones after them, so the
   batch runner first runs every sort untimed through the same code path as a
-  real job: 10 calls, a 1 s pause, then 3 more calls. The other languages get no
-  such session warm-up; each of their cells is a fresh process with 1 warm-up run.
+  real job: 10 calls, a 1 s pause, then 3 more calls. Octave interprets every
+  call the same way and skips it. The other languages get no such session
+  warm-up; each of their cells is a fresh process with 1 warm-up run (Julia: one
+  process per size, which compiles each sort on its first call, the warm-up run).
+- Java, C# and JavaScript compile at run time too and run with their default
+  runtime settings, so with 1 warm-up run the n = 100 timings partly measure the
+  JIT's early tiers. Java uses the first JDK found: an installed Temurin JDK,
+  else the one the VS Code Java extension bundles (JDK 25 for the current
+  results). C# targets .NET 10 and needs the .NET 10 SDK to build.
+- Octave has no JIT: on the same `.m` files it ran a median of about 4,500 times
+  slower than C (most cells 1,700 to 8,000 times; MATLAB: about 3 times), so the
+  time budget skips most of its n = 10,000 cells and many at n = 1,000.
 - On a CPU with two kinds of cores (Intel performance and efficiency cores, ARM
   big.LITTLE), `bench` restricts itself, and so every runner it starts, to the
   performance cores; `--no-pin` turns this off, and the page's Machine card says
   which was used. Without it the OS may run a whole benchmark process on an
-  efficiency core: MATLAB merge sort at n = 1,000 took 0.5-0.7 ms on performance
-  cores and 2.0-2.4 ms on efficiency cores. Over two quick runs each on this
+  efficiency core: on a cool machine, C merge sort at n = 10,000 took 0.49 ms on
+  performance cores and 0.68 ms on efficiency cores, insertion sort 5.4 ms and
+  13.6 ms. Over two quick runs each on this
   machine, cells that differed by more than 1.5x between runs went from 74 to 28
   (of about 525), the worst from 5.0x to 2.5x. Detection uses Windows' CPU set
   efficiency classes and, on Linux, `/sys` (the Linux path is untested).
@@ -137,10 +167,23 @@ player hands it the values touched since the last frame, scaled to 0..1.
   loop counts the values smaller than the one it holds. GCC compiles that loop
   without a branch in C (`setl` + `add`) but with a conditional jump in C++, and on
   random input the jump is mispredicted about half the time. At n = 10,000 random,
-  C took about 45 ms and C++ about 178 ms; on sorted or reversed input, where the
-  jump is predictable, both took the same time. Gaps like this are the compiler's,
-  not a difference between the implementations, and the sources are not reshaped
-  to steer it.
+  C took about 33 ms and C++ about 148 ms; on sorted or reversed input, where the
+  jump is predictable, both took the same time (11 and 22 ms). Clang, built from
+  the same files, took about 52 ms for both, so the gap is GCC's C++ code
+  generation.
+  Julia took about 13 ms: its compiler turns that counting loop into SIMD
+  instructions that compare several values at once. Gaps like this are the
+  compiler's, not a difference between the implementations, and the sources are
+  not reshaped to steer it.
+- After a few minutes of load on every core (the tests run in parallel), this
+  machine kept its cores about 3x slower for a minute or more: after 150 s of
+  such load, a C merge sort at n = 10,000 took 1.25-1.49 ms for about 80 s,
+  then 0.48-0.57 ms again. It does not happen every time (the same test a few
+  minutes later showed no slowdown), so it is checked rather than waited out. Before each language `bench` times a fixed Python
+  loop and waits while it runs more than 25% slower than the best time seen on
+  this machine (kept in `bench/speed-check.json`, up to 10 minutes). Two earlier
+  `all` runs that started measuring right after the tests came out 2-3x slow for
+  their first languages.
 - Timings still move between runs. Compare languages within one run, and treat
   n = 100 timings of compiled languages as indicative only.
 - Very short runs can measure as 0 ns when they are below a timer's resolution;

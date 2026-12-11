@@ -3,9 +3,14 @@ impl/c/build/
 impl/cpp/build/
 impl/go/build/
 impl/rust/target/
+impl/java/build/
+impl/csharp/build/
+impl/csharp/obj/
 
 # generated benchmark inputs (deterministic, recreated by `sortlab.py bench`)
 bench/inputs/
+# this machine's CPU speed-check time (see wait_for_full_speed in tools/sortlab.py)
+bench/speed-check.json
 
 __pycache__/
 *.pyc

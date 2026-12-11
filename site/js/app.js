@@ -83,9 +83,12 @@
     "nearly-sorted": "Nearly sorted",
     "few-unique": "Few unique",
   };
-  // Color follows the language (its catalog position), never its rank in a view.
-  const langColor = (id) => `var(--series-${LANGS.findIndex((l) => l.id === id) + 1})`;
-  const hasSource = (lang, algo) => !!(DATA.sources[lang] && DATA.sources[lang][algo]);
+  // Identity follows the language (its catalog color and marker), never its rank in a view.
+  // There are 8 hues for more languages than that: entries sharing a hue differ in marker shape.
+  const langColor = (id) => `var(--series-${LANG[id].color})`;
+  // A second toolchain for another entry's files (C (Clang), Octave) shows that entry's source.
+  const srcLang = (id) => (LANG[id] && LANG[id].sameSourceAs) || id;
+  const hasSource = (lang, algo) => !!(DATA.sources[srcLang(lang)] && DATA.sources[srcLang(lang)][algo]);
 
   const key = (...parts) => parts.join("|");
   const timing = new Map();
@@ -128,11 +131,8 @@
   }
 
   function langDot(langId, present) {
-    return h("i", {
-      class: present ? "dot" : "dot missing",
-      style: present ? { background: langColor(langId) } : null,
-      title: `${LANG[langId].name}${present ? "" : " (missing)"}`,
-    });
+    return h("i", { class: "dot", title: `${LANG[langId].name}${present ? "" : " (missing)"}` },
+      C.markerIcon(LANG[langId].marker, langColor(langId), { hollow: !present }));
   }
 
   function segmented(options, value, onChange, label) {
@@ -400,8 +400,9 @@
       h("div", { class: "card" }, h("h2", null, "Visualizer"), buildVisualizer({ algoId: a.id, chooser: false })));
 
     // code
-    const tabs = LANGS.filter((l) => hasSource(l.id, a.id)).map((l) => ({
+    const tabs = LANGS.filter((l) => !l.sameSourceAs && hasSource(l.id, a.id)).map((l) => ({
       id: l.id, name: l.name, path: DATA.sources[l.id][a.id].path, code: DATA.sources[l.id][a.id].code,
+      alsoAs: LANGS.filter((v) => v.sameSourceAs === l.id).map((v) => v.name),
     }));
     if (T.ALGORITHMS[a.id]) {
       tabs.push({ id: "reference", name: "Instrumented reference", path: "site/js/algorithms.js",
@@ -423,7 +424,8 @@
         }
         setTimeout(() => { copy.textContent = "Copy"; }, 1500);
       } }, "Copy");
-      codeHead.append(h("span", { class: "mono small muted" }, tab.path), copy);
+      codeHead.append(h("span", { class: "mono small muted" }, tab.path,
+        tab.alsoAs && tab.alsoAs.length ? h("span", { class: "also-as" }, ` · also run as ${tab.alsoAs.join(", ")}`) : null), copy);
       pre.textContent = tab.code;
     }
     for (const t of tabs) {
@@ -433,7 +435,7 @@
       tabBar.append(b);
     }
     app.append(h("div", { class: "card" }, h("h2", null, "Implementations"), tabBar, codeHead, pre));
-    if (tabs.length) showTab(params.get("lang") || tabs[0].id);
+    if (tabs.length) showTab(params.get("lang") ? srcLang(params.get("lang")) : tabs[0].id);
 
     // benchmarks + counts share one distribution selector
     const benchCard = h("div", { class: "card" });
@@ -451,6 +453,7 @@
       const series = LANGS.map((l) => ({
         name: l.name,
         color: langColor(l.id),
+        marker: l.marker,
         missingText: "skipped",
         points: SIZES.map((n) => timing.get(key(l.id, a.id, dist, n)))
           .filter(Boolean).map((t) => ({ x: t.n, y: t.medianNs })),
@@ -529,7 +532,7 @@
           const have = LANGS.filter((l) => hasSource(l.id, a.id)).length;
           return h("tr", null, h("td", null, h("a", { href: `#/algo/${a.id}` }, a.name)),
             LANGS.map((l) => hasSource(l.id, a.id)
-              ? h("td", { class: "have" }, h("a", { href: `#/algo/${a.id}?lang=${l.id}`, title: DATA.sources[l.id][a.id].path }, "✓"))
+              ? h("td", { class: "have" }, h("a", { href: `#/algo/${a.id}?lang=${l.id}`, title: DATA.sources[srcLang(l.id)][a.id].path }, "✓"))
               : h("td", { class: "muted" }, "–")),
             h("td", null, `${have} / ${LANGS.length}`));
         })),
@@ -587,7 +590,7 @@
             const td = h("td", { class: "cell", tabindex: 0, style: { background: color.fill, color: color.text } },
               C.formatDuration(t.medianNs));
             const show = (x, y) => C.tooltip.show(x, y, `${a.name} · ${LANG[l.id].name}`, [
-              { value: C.formatDuration(t.medianNs), label: "median", color: langColor(l.id) },
+              { value: C.formatDuration(t.medianNs), label: "median", color: langColor(l.id), marker: l.marker },
               { value: t.ns.map(C.formatDuration).join(", "), label: "runs" },
               { value: `${DIST_NAMES[dist]}, n = ${C.formatInt(n)}`, label: "" },
             ]);

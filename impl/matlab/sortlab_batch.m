@@ -4,11 +4,15 @@ function sortlab_batch(jobsFile)
 %   test or of one benchmark size as a jobs file instead of starting MATLAB per run.
 %   Each line: <algorithm-id> TAB <input-file> TAB <warmups> TAB <repeats> TAB <output-file>
 %   Each output file receives what sortlab_job returns, or "error: <message>".
+%   GNU Octave runs the same files (languages.json entry "octave").
 addpath(fullfile(fileparts(mfilename('fullpath')), 'sorts'));
 lines = regexp(fileread(jobsFile), '\r?\n', 'split');
 jobs = cellfun(@(line) regexp(line, '\t', 'split'), lines(~cellfun(@isempty, lines)), ...
                'UniformOutput', false);
-warm_up(jobs);
+if ~exist('OCTAVE_VERSION', 'builtin')
+    % Octave interprets every call the same way, so only MATLAB needs this.
+    warm_up(jobs);
+end
 for k = 1:numel(jobs)
     f = jobs{k};
     try
