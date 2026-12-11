@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sorting Algorithms</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Sorting Algorithms</a>
+    <nav>
+      <a href="#/" data-section="catalog">Catalog</a>
+      <a href="#/coverage" data-section="coverage">Coverage</a>
+      <a href="#/bench" data-section="bench">Benchmarks</a>
+      <a href="#/viz" data-section="viz">Visualizer</a>
+    </nav>
+    <button type="button" id="theme-toggle">Theme: Auto</button>
+  </header>
+  <main id="app"></main>
+
+  <!-- Classic scripts (not modules) so the page also works when opened from disk. -->
+  <script src="data.js"></script>
+  <script src="js/algorithms.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/viz.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

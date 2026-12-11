@@ -1,0 +1,385 @@
+/*
+ * Instrumented reference implementations.
+ *
+ * Every algorithm follows the pinned variant in algorithms.json, but reads and
+ * writes the array through a Tracer so that operations can be counted and,
+ * optionally, recorded as an event trace for the visualizer.
+ *
+ * Classic script (works from file://) and a CommonJS module (used by
+ * tools/reference_runner.js, which runs these under the shared tests).
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.SortLabTrace = api;
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  // Event opcodes. Each recorded event is three int32 slots: op, x, y.
+  const OP = {
+    READ: 0, // x = index
+    WRITE: 1, // x = index, y = value
+    SWAP: 2, // x, y = indices
+    CMP: 3, // x, y = indices being compared (-1 = a value held in a variable)
+    AUX_READ: 4, // x = index in an auxiliary buffer
+    AUX_WRITE: 5, // x = index in an auxiliary buffer
+  };
+
+  class TraceLimitError extends Error {}
+
+  class Tracer {
+    constructor(input, record, maxEvents) {
+      this.a = Array.from(input);
+      this.n = this.a.length;
+      this.record = record;
+      this.maxEvents = maxEvents;
+      this.len = 0; // events recorded
+      this.buf = record ? new Int32Array(3 * 4096) : null;
+      this.counts = { comparisons: 0, swaps: 0, reads: 0, writes: 0, auxReads: 0, auxWrites: 0 };
+    }
+
+    emit(op, x, y) {
+      if (!this.record) return;
+      if (this.len >= this.maxEvents) throw new TraceLimitError(`trace longer than ${this.maxEvents} events`);
+      if (3 * this.len + 3 > this.buf.length) {
+        const bigger = new Int32Array(Math.min(this.buf.length * 2, 3 * this.maxEvents + 3));
+        bigger.set(this.buf);
+        this.buf = bigger;
+      }
+      const k = 3 * this.len++;
+      this.buf[k] = op;
+      this.buf[k + 1] = x;
+      this.buf[k + 2] = y;
+    }
+
+    get(i) {
+      this.counts.reads++;
+      this.emit(OP.READ, i, 0);
+      return this.a[i];
+    }
+
+    set(i, v) {
+      this.counts.writes++;
+      this.emit(OP.WRITE, i, v);
+      this.a[i] = v;
+    }
+
+    swap(i, j) {
+      this.counts.swaps++;
+      this.counts.reads += 2;
+      this.counts.writes += 2;
+      this.emit(OP.SWAP, i, j);
+      const t = this.a[i];
+      this.a[i] = this.a[j];
+      this.a[j] = t;
+    }
+
+    // Compares two values already read; i and j say where they came from (for highlighting).
+    cmp(x, y, i = -1, j = -1) {
+      this.counts.comparisons++;
+      this.emit(OP.CMP, i, j);
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+
+    // An auxiliary buffer of `size` zeros whose accesses are counted separately.
+    aux(size) {
+      const tracer = this;
+      const data = new Array(size).fill(0);
+      return {
+        get(k) {
+          tracer.counts.auxReads++;
+          tracer.emit(OP.AUX_READ, k, 0);
+          return data[k];
+        },
+        set(k, v) {
+          tracer.counts.auxWrites++;
+          tracer.emit(OP.AUX_WRITE, k, 0);
+          data[k] = v;
+        },
+      };
+    }
+  }
+
+  // Reads every element once and returns [min, max] (two comparisons per element).
+  function minMax(A) {
+    let lo = A.get(0);
+    let hi = lo;
+    for (let i = 1; i < A.n; i++) {
+      const x = A.get(i);
+      if (A.cmp(x, lo, i, -1) < 0) lo = x;
+      if (A.cmp(x, hi, i, -1) > 0) hi = x;
+    }
+    return [lo, hi];
+  }
+
+  const ALGORITHMS = {
+    "bubble-sort"(A) {
+      const n = A.n;
+      for (let p = 0; p < n - 1; p++) {
+        let swapped = false;
+        for (let j = 0; j < n - 1 - p; j++) {
+          if (A.cmp(A.get(j), A.get(j + 1), j, j + 1) > 0) {
+            A.swap(j, j + 1);
+            swapped = true;
+          }
+        }
+        if (!swapped) break;
+      }
+    },
+
+    "selection-sort"(A) {
+      const n = A.n;
+      for (let i = 0; i < n - 1; i++) {
+        let m = i;
+        let min = A.get(i);
+        for (let j = i + 1; j < n; j++) {
+          const x = A.get(j);
+          if (A.cmp(x, min, j, m) < 0) {
+            m = j;
+            min = x;
+          }
+        }
+        if (m !== i) A.swap(i, m);
+      }
+    },
+
+    "insertion-sort"(A) {
+      for (let i = 1; i < A.n; i++) {
+        const key = A.get(i);
+        let j = i;
+        while (j > 0) {
+          const x = A.get(j - 1);
+          if (A.cmp(x, key, j - 1, -1) <= 0) break;
+          A.set(j, x);
+          j--;
+        }
+        A.set(j, key);
+      }
+    },
+
+    "shell-sort"(A) {
+      const n = A.n;
+      let h = 1;
+      while (h < Math.floor(n / 3)) h = 3 * h + 1;
+      for (; h >= 1; h = Math.floor(h / 3)) {
+        for (let i = h; i < n; i++) {
+          const key = A.get(i);
+          let j = i;
+          while (j >= h) {
+            const x = A.get(j - h);
+            if (A.cmp(x, key, j - h, -1) <= 0) break;
+            A.set(j, x);
+            j -= h;
+          }
+          A.set(j, key);
+        }
+      }
+    },
+
+    "comb-sort"(A) {
+      const n = A.n;
+      let gap = n;
+      let swapped = true;
+      while (gap > 1 || swapped) {
+        gap = Math.max(1, Math.floor((gap * 10) / 13));
+        swapped = false;
+        for (let i = 0; i + gap < n; i++) {
+          if (A.cmp(A.get(i), A.get(i + gap), i, i + gap) > 0) {
+            A.swap(i, i + gap);
+            swapped = true;
+          }
+        }
+      }
+    },
+
+    "merge-sort"(A) {
+      const buf = A.aux(A.n);
+      const sort = (lo, hi) => {
+        if (hi - lo < 2) return;
+        const mid = lo + ((hi - lo) >> 1);
+        sort(lo, mid);
+        sort(mid, hi);
+        for (let k = lo; k < hi; k++) buf.set(k, A.get(k));
+        let i = lo;
+        let j = mid;
+        for (let k = lo; k < hi; k++) {
+          if (j >= hi) A.set(k, buf.get(i++));
+          else if (i >= mid) A.set(k, buf.get(j++));
+          else {
+            const x = buf.get(i);
+            const y = buf.get(j);
+            if (A.cmp(x, y, i, j) <= 0) {
+              A.set(k, x);
+              i++;
+            } else {
+              A.set(k, y);
+              j++;
+            }
+          }
+        }
+      };
+      sort(0, A.n);
+    },
+
+    "quick-sort-hoare"(A) {
+      const partition = (lo, hi) => {
+        const pivot = A.get(lo + ((hi - lo) >> 1));
+        let i = lo - 1;
+        let j = hi + 1;
+        for (;;) {
+          do i++; while (A.cmp(A.get(i), pivot, i, -1) < 0);
+          do j--; while (A.cmp(A.get(j), pivot, j, -1) > 0);
+          if (i >= j) return j;
+          A.swap(i, j);
+        }
+      };
+      const sort = (lo, hi) => {
+        while (lo < hi) {
+          const p = partition(lo, hi);
+          if (p - lo < hi - p) {
+            sort(lo, p);
+            lo = p + 1;
+          } else {
+            sort(p + 1, hi);
+            hi = p;
+          }
+        }
+      };
+      sort(0, A.n - 1);
+    },
+
+    "heap-sort"(A) {
+      const siftDown = (i, n) => {
+        for (;;) {
+          let child = 2 * i + 1;
+          if (child >= n) return;
+          let cv = A.get(child);
+          if (child + 1 < n) {
+            const rv = A.get(child + 1);
+            if (A.cmp(rv, cv, child + 1, child) > 0) {
+              child++;
+              cv = rv;
+            }
+          }
+          if (A.cmp(cv, A.get(i), child, i) <= 0) return;
+          A.swap(i, child);
+          i = child;
+        }
+      };
+      const n = A.n;
+      for (let i = Math.floor(n / 2) - 1; i >= 0; i--) siftDown(i, n);
+      for (let end = n - 1; end > 0; end--) {
+        A.swap(0, end);
+        siftDown(0, end);
+      }
+    },
+
+    "counting-sort"(A) {
+      const n = A.n;
+      if (n < 2) return;
+      const [lo, hi] = minMax(A);
+      const k = hi - lo + 1;
+      const count = A.aux(k);
+      for (let i = 0; i < n; i++) {
+        const v = A.get(i) - lo;
+        count.set(v, count.get(v) + 1);
+      }
+      for (let v = 1; v < k; v++) count.set(v, count.get(v) + count.get(v - 1));
+      const out = A.aux(n);
+      for (let i = n - 1; i >= 0; i--) {
+        const x = A.get(i);
+        const c = count.get(x - lo) - 1;
+        count.set(x - lo, c);
+        out.set(c, x);
+      }
+      for (let i = 0; i < n; i++) A.set(i, out.get(i));
+    },
+
+    "radix-sort-lsd"(A) {
+      const n = A.n;
+      if (n < 2) return;
+      const [lo, hi] = minMax(A);
+      const span = hi - lo;
+      const out = A.aux(n);
+      const count = A.aux(10);
+      for (let exp = 1; Math.floor(span / exp) > 0; exp *= 10) {
+        for (let d = 0; d < 10; d++) count.set(d, 0);
+        for (let i = 0; i < n; i++) {
+          const d = Math.floor((A.get(i) - lo) / exp) % 10;
+          count.set(d, count.get(d) + 1);
+        }
+        for (let d = 1; d < 10; d++) count.set(d, count.get(d) + count.get(d - 1));
+        for (let i = n - 1; i >= 0; i--) {
+          const x = A.get(i);
+          const d = Math.floor((x - lo) / exp) % 10;
+          const c = count.get(d) - 1;
+          count.set(d, c);
+          out.set(c, x);
+        }
+        for (let i = 0; i < n; i++) A.set(i, out.get(i));
+      }
+    },
+  };
+
+  /**
+   * Runs an algorithm on a copy of `input`.
+   * options.record: keep the event trace (for the visualizer).
+   * options.maxEvents: abort with TraceLimitError beyond this many events.
+   */
+  function trace(algoId, input, options = {}) {
+    const fn = ALGORITHMS[algoId];
+    if (!fn) throw new Error(`unknown algorithm: ${algoId}`);
+    const tracer = new Tracer(input, !!options.record, options.maxEvents || 8000000);
+    fn(tracer);
+    return {
+      output: tracer.a,
+      counts: tracer.counts,
+      eventCount: tracer.len,
+      events: tracer.record ? tracer.buf.subarray(0, 3 * tracer.len) : null,
+    };
+  }
+
+  function emptyCounts() {
+    return { comparisons: 0, swaps: 0, reads: 0, writes: 0, auxReads: 0, auxWrites: 0 };
+  }
+
+  /**
+   * Applies recorded event k to `arr` and adds it to `counts`; returns the opcode.
+   * Replaying every event of a trace onto the input reproduces the output and the counts.
+   */
+  function applyEvent(arr, events, k, counts) {
+    const op = events[3 * k];
+    const x = events[3 * k + 1];
+    const y = events[3 * k + 2];
+    switch (op) {
+      case OP.READ:
+        counts.reads++;
+        break;
+      case OP.WRITE:
+        counts.writes++;
+        arr[x] = y;
+        break;
+      case OP.SWAP: {
+        counts.swaps++;
+        counts.reads += 2;
+        counts.writes += 2;
+        const t = arr[x];
+        arr[x] = arr[y];
+        arr[y] = t;
+        break;
+      }
+      case OP.CMP:
+        counts.comparisons++;
+        break;
+      case OP.AUX_READ:
+        counts.auxReads++;
+        break;
+      case OP.AUX_WRITE:
+        counts.auxWrites++;
+        break;
+    }
+    return op;
+  }
+
+  return { OP, ALGORITHMS, TraceLimitError, trace, emptyCounts, applyEvent };
+});

@@ -1,0 +1,11 @@
+# build outputs
+impl/c/build/
+impl/cpp/build/
+impl/go/build/
+impl/rust/target/
+
+# generated benchmark inputs (deterministic, recreated by `sortlab.py bench`)
+bench/inputs/
+
+__pycache__/
+*.pyc

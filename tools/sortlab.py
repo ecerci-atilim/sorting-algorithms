@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""sortlab: build, test, benchmark and publish the sorting-algorithms catalog.
+
+Usage:
+  python tools/sortlab.py build [--lang L ...]
+  python tools/sortlab.py test  [--lang L ...] [--algo A ...]
+  python tools/sortlab.py bench [--lang L ...] [--algo A ...] [--quick] [--sizes 100,1000] [--repeats 3]
+  python tools/sortlab.py site
+  python tools/sortlab.py all   [--quick]          (build + test + bench + site)
+
+Every implementation follows the contract in README.md ("Runner contract").
+Only the Python standard library is used.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as futures
+import glob
+import json
+import os
+import platform
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS_FILE = ROOT / "results" / "latest.json"
+INPUTS_DIR = ROOT / "bench" / "inputs"
+SITE_DATA_FILE = ROOT / "site" / "data.js"
+
+DISTRIBUTIONS = ["random", "sorted", "reversed", "nearly-sorted", "few-unique"]
+FULL_SIZES = [100, 1000, 10000, 100000]
+QUICK_SIZES = [100, 1000, 10000]
+
+
+# --------------------------------------------------------------------------- catalog
+
+def load_json(rel: str):
+    return json.loads((ROOT / rel).read_text(encoding="utf-8"))
+
+
+def all_algorithms() -> list[dict]:
+    return load_json("algorithms.json")["algorithms"]
+
+
+def all_languages() -> list[dict]:
+    return load_json("languages.json")["languages"]
+
+
+def stem(algo_id: str) -> str:
+    return algo_id.replace("-", "_")
+
+
+def source_path(lang: dict, algo_id: str) -> Path | None:
+    if not lang.get("srcDir"):
+        return None
+    return ROOT / lang["dir"] / lang["srcDir"] / (stem(algo_id) + lang["ext"])
+
+
+def is_implemented(lang: dict, algo_id: str) -> bool:
+    if lang.get("internal"):
+        return True
+    path = source_path(lang, algo_id)
+    return path is not None and path.exists()
+
+
+def missing_tools(lang: dict) -> list[str]:
+    return [tool for tool in lang.get("requires", []) if shutil.which(tool) is None]
+
+
+def select(items: list[dict], wanted: list[str] | None, kind: str) -> list[dict]:
+    if not wanted:
+        return items
+    ids = {item["id"] for item in items}
+    unknown = [w for w in wanted if w not in ids]
+    if unknown:
+        sys.exit(f"unknown {kind}: {', '.join(unknown)} (known: {', '.join(sorted(ids))})")
+    return [item for item in items if item["id"] in wanted]
+
+
+# --------------------------------------------------------------------------- processes
+
+def expand_command(cmd: list[str], cwd: Path) -> list[str]:
+    """Substitute $PYTHON, expand globs and make a relative executable absolute."""
+    out: list[str] = []
+    for arg in cmd:
+        if arg == "$PYTHON":
+            out.append(sys.executable)
+        elif "*" in arg:
+            matches = sorted(glob.glob(arg, root_dir=cwd))
+            if not matches:
+                raise RuntimeError(f"no files match {arg!r} in {cwd}")
+            out.extend(m.replace(os.sep, "/") for m in matches)
+        else:
+            out.append(arg)
+    exe = out[0]
+    if ("/" in exe or "\\" in exe) and not os.path.isabs(exe):
+        path = cwd / exe
+        if os.name == "nt" and not path.exists():
+            path = path.with_name(path.name + ".exe")
+        out[0] = str(path)
+    return out
+
+
+class ImplError(Exception):
+    pass
+
+
+def run_impl(lang: dict, algo_id: str, input_path: Path, warmups: int, repeats: int,
+             timeout: float | None = None):
+    """Run one implementation under the runner contract.
+
+    Returns (times_ns, output_values, extra_line_or_None).
+    """
+    cwd = ROOT / lang["dir"]
+    cmd = expand_command(lang["run"], cwd) + [algo_id, str(input_path), str(warmups), str(repeats)]
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise ImplError(f"timed out after {timeout:.0f}s") from exc
+    if proc.returncode != 0:
+        raise ImplError((proc.stderr.strip() or f"exit code {proc.returncode}").splitlines()[-1])
+    lines = proc.stdout.split("\n")
+    try:
+        times = [int(x) for x in lines[0].split()]
+        output = [int(x) for x in lines[1].split()] if len(lines) > 1 else []
+    except ValueError as exc:
+        raise ImplError(f"malformed output: {exc}") from exc
+    if len(times) != repeats:
+        raise ImplError(f"expected {repeats} timings, got {len(times)}")
+    extra = lines[2].strip() if len(lines) > 2 and lines[2].strip() else None
+    return times, output, extra
+
+
+def write_values(path: Path, values: list[int]) -> None:
+    path.write_text(" ".join(map(str, values)) + "\n", encoding="ascii")
+
+
+def build_language(lang: dict) -> bool:
+    if not lang.get("build"):
+        return True
+    cwd = ROOT / lang["dir"]
+    (cwd / "build").mkdir(exist_ok=True)
+    cmd = expand_command(lang["build"], cwd)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        print(f"  {lang['id']}: BUILD FAILED\n{proc.stderr or proc.stdout}")
+        return False
+    if proc.stderr.strip():
+        print(f"  {lang['id']}: build warnings:\n{proc.stderr}")
+    return True
+
+
+def usable_languages(selected: list[dict], *, build: bool) -> list[dict]:
+    usable = []
+    for lang in selected:
+        missing = missing_tools(lang)
+        if missing:
+            print(f"  {lang['id']}: skipped, toolchain not found ({', '.join(missing)})")
+            continue
+        if build and not build_language(lang):
+            continue
+        usable.append(lang)
+    return usable
+
+
+# --------------------------------------------------------------------------- build / test
+
+def cmd_build(args) -> int:
+    langs = select(all_languages(), args.lang, "language")
+    print("build:")
+    ok = True
+    for lang in langs:
+        missing = missing_tools(lang)
+        if missing:
+            print(f"  {lang['id']}: skipped, toolchain not found ({', '.join(missing)})")
+            continue
+        if build_language(lang):
+            print(f"  {lang['id']}: ok" + ("" if lang.get("build") else " (nothing to build)"))
+        else:
+            ok = False
+    return 0 if ok else 1
+
+
+def load_test_cases() -> list[dict]:
+    spec = load_json("tests/cases.json")
+    cases = [dict(c) for c in spec["cases"]]
+    for gen in spec.get("generated", []):
+        rng = random.Random(gen["seed"])
+        values = [rng.randint(gen["min"], gen["max"]) for _ in range(gen["n"])]
+        cases.append({"name": gen["name"], "input": values, "skip": gen.get("skip", [])})
+    return cases
+
+
+def cmd_test(args) -> int:
+    algos = select(all_algorithms(), args.algo, "algorithm")
+    print("test: building")
+    langs = usable_languages(select(all_languages(), args.lang, "language"), build=True)
+    cases = load_test_cases()
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="sortlab-") as tmp:
+        for case in cases:
+            case["path"] = Path(tmp) / f"{case['name']}.txt"
+            write_values(case["path"], case["input"])
+
+        def check(lang, algo, case):
+            try:
+                _, output, _ = run_impl(lang, algo["id"], case["path"], 0, 1, timeout=60)
+            except ImplError as exc:
+                return f"{case['name']}: {exc}"
+            if output != sorted(case["input"]):
+                return f"{case['name']}: wrong output"
+            return None
+
+        jobs = []
+        with futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            for lang in langs:
+                for algo in algos:
+                    if not is_implemented(lang, algo["id"]):
+                        continue
+                    applicable = [c for c in cases if algo["id"] not in c.get("skip", [])]
+                    jobs.append((lang, algo, len(applicable),
+                                 [pool.submit(check, lang, algo, c) for c in applicable]))
+            print(f"test: {len(cases)} cases")
+            current = None
+            for lang, algo, count, pending in jobs:
+                if lang is not current:
+                    current = lang
+                    print(f"  {lang['name']}")
+                errors = [e for e in (f.result() for f in pending) if e]
+                if errors:
+                    failures += 1
+                    print(f"    FAIL {algo['id']}")
+                    for err in errors[:5]:
+                        print(f"         {err}")
+                else:
+                    print(f"    ok   {algo['id']} ({count} cases)")
+    print("test: " + ("all passed" if failures == 0 else f"{failures} implementation(s) failed"))
+    return 0 if failures == 0 else 1
+
+
+# --------------------------------------------------------------------------- bench
+
+def generate_input(dist: str, n: int, seed: int) -> list[int]:
+    """Deterministic benchmark input; every language gets the same file."""
+    rng = random.Random(f"{seed}-{dist}-{n}")
+    if dist == "few-unique":
+        step = max(1, n // 10)
+        return [rng.randrange(10) * step for _ in range(n)]
+    values = [rng.randrange(n) for _ in range(n)]
+    if dist == "random":
+        return values
+    values.sort()
+    if dist == "sorted":
+        return values
+    if dist == "reversed":
+        return values[::-1]
+    if dist == "nearly-sorted":  # ~2% of positions swapped with a close neighbour
+        for _ in range(max(1, n // 50)):
+            i = rng.randrange(n)
+            j = min(n - 1, i + rng.randint(1, 8))
+            values[i], values[j] = values[j], values[i]
+        return values
+    raise ValueError(f"unknown distribution {dist}")
+
+
+def growth_exponent(algo: dict) -> float:
+    return 2.0 if "n^2" in algo["time"]["average"] else 1.15
+
+
+def cpu_name() -> str:
+    try:
+        if sys.platform == "win32":
+            import winreg
+            key = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                return str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+        if sys.platform == "darwin":
+            return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
+                                  capture_output=True, text=True).stdout.strip()
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except Exception:  # best effort only
+        pass
+    return platform.processor() or "unknown"
+
+
+def machine_info() -> dict:
+    # Deliberately no hostname, user name or paths.
+    return {
+        "os": f"{platform.system()} {platform.release()}",
+        "arch": platform.machine(),
+        "cpu": cpu_name(),
+        "logicalCores": os.cpu_count(),
+    }
+
+
+def toolchain_info(lang: dict) -> dict:
+    info = {"version": "unknown", "flags": ""}
+    try:
+        cwd = ROOT / lang["dir"]
+        proc = subprocess.run(expand_command(lang["version"], cwd), cwd=cwd,
+                              capture_output=True, text=True, timeout=30)
+        text = (proc.stdout or proc.stderr).strip()
+        info["version"] = text.splitlines()[0] if text else "unknown"
+    except Exception:
+        pass
+    if lang.get("build"):
+        info["flags"] = " ".join(a for a in lang["build"]
+                                 if a.startswith(("-O", "-std", "-march", "--release")))
+    return info
+
+
+def load_results() -> dict:
+    if RESULTS_FILE.exists():
+        return json.loads(RESULTS_FILE.read_text(encoding="utf-8"))
+    return {"timings": [], "counts": [], "skipped": [], "toolchains": {}}
+
+
+def cmd_bench(args) -> int:
+    sizes = args.sizes or (QUICK_SIZES if args.quick else FULL_SIZES)
+    dists = args.dist or DISTRIBUTIONS
+    budget = args.budget if args.budget is not None else (1.0 if args.quick else 5.0)
+    algos = select(all_algorithms(), args.algo, "algorithm")
+    print("bench: building")
+    langs = usable_languages(select(all_languages(), args.lang, "language"), build=True)
+    timed = [l for l in langs if not l.get("internal")]
+    reference = next((l for l in langs if l.get("internal")), None)
+
+    INPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    inputs: dict[tuple[str, int], tuple[Path, list[int]]] = {}
+    for dist in dists:
+        for n in sizes:
+            values = generate_input(dist, n, args.seed)
+            path = INPUTS_DIR / f"{dist}-{n}.txt"
+            write_values(path, values)
+            inputs[(dist, n)] = (path, sorted(values))
+
+    results = load_results()
+    run_keys = {(l["id"], a["id"], d, n) for l in timed for a in algos for d in dists for n in sizes}
+    count_keys = {(a["id"], d, n) for a in algos for d in dists for n in sizes} if reference else set()
+    results["timings"] = [t for t in results["timings"]
+                          if (t["lang"], t["algo"], t["dist"], t["n"]) not in run_keys]
+    results["skipped"] = [s for s in results["skipped"]
+                          if (s["lang"], s["algo"], s["dist"], s["n"]) not in run_keys]
+    results["counts"] = [c for c in results["counts"]
+                         if (c["algo"], c["dist"], c["n"]) not in count_keys]
+
+    def skip(lang_id, algo_id, dist, n, reason):
+        results["skipped"].append({"lang": lang_id, "algo": algo_id, "dist": dist, "n": n,
+                                   "reason": reason})
+
+    started = time.monotonic()
+    failures = 0
+    for lang in timed:
+        results["toolchains"][lang["id"]] = toolchain_info(lang)
+        print(f"  {lang['name']}  ({results['toolchains'][lang['id']]['version']})")
+        for algo in algos:
+            if not is_implemented(lang, algo["id"]):
+                continue
+            for dist in dists:
+                last: tuple[int, float] | None = None
+                line = []
+                for n in sizes:
+                    if algo.get("maxN") and n > algo["maxN"]:
+                        skip(lang["id"], algo["id"], dist, n, f"n > maxN ({algo['maxN']})")
+                        line.append(f"{n}: maxN")
+                        continue
+                    if last:
+                        predicted = last[1] * (n / last[0]) ** growth_exponent(algo)
+                        if predicted > budget:
+                            skip(lang["id"], algo["id"], dist, n,
+                                 f"predicted {predicted:.1f}s > budget {budget:g}s")
+                            line.append(f"{n}: skipped")
+                            continue
+                    path, expected = inputs[(dist, n)]
+                    try:
+                        times, output, _ = run_impl(lang, algo["id"], path, args.warmups,
+                                                    args.repeats,
+                                                    timeout=max(120.0, 20 * budget))
+                    except ImplError as exc:
+                        failures += 1
+                        skip(lang["id"], algo["id"], dist, n, f"error: {exc}")
+                        line.append(f"{n}: ERROR")
+                        break
+                    if output != expected:
+                        failures += 1
+                        skip(lang["id"], algo["id"], dist, n, "error: wrong output")
+                        line.append(f"{n}: WRONG")
+                        break
+                    median = int(statistics.median(times))
+                    results["timings"].append({"lang": lang["id"], "algo": algo["id"],
+                                               "dist": dist, "n": n, "medianNs": median,
+                                               "ns": times})
+                    last = (n, median / 1e9)
+                    line.append(f"{n}: {median / 1e6:.3f}ms")
+                print(f"    {algo['id']:<18} {dist:<14} " + "  ".join(line))
+
+    if reference:
+        print("  operation counts (instrumented reference)")
+        for algo in algos:
+            for dist in dists:
+                for n in sizes:
+                    if algo.get("maxN") and n > algo["maxN"]:
+                        continue
+                    path, expected = inputs[(dist, n)]
+                    try:
+                        _, output, extra = run_impl(reference, algo["id"], path, 0, 1, timeout=600)
+                    except ImplError as exc:
+                        failures += 1
+                        print(f"    {algo['id']} {dist} n={n}: ERROR {exc}")
+                        continue
+                    if output != expected or not extra:
+                        failures += 1
+                        print(f"    {algo['id']} {dist} n={n}: wrong output")
+                        continue
+                    results["counts"].append({"algo": algo["id"], "dist": dist, "n": n,
+                                              "counts": json.loads(extra)})
+            print(f"    {algo['id']}")
+
+    results.update({
+        "generated": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "machine": machine_info(),
+        "config": {"sizes": sizes, "distributions": dists, "warmups": args.warmups,
+                   "repeats": args.repeats, "seed": args.seed, "budgetSeconds": budget},
+    })
+    for key in ("timings", "counts", "skipped"):
+        results[key].sort(key=lambda r: (r.get("lang", ""), r["algo"], r["dist"], r["n"]))
+    RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    RESULTS_FILE.write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8")
+    zeros = sum(1 for t in results["timings"]
+                if (t["lang"], t["algo"], t["dist"], t["n"]) in run_keys and t["medianNs"] <= 0)
+    if zeros:
+        print(f"bench: note: {zeros} cell(s) measured 0 ns, below that language's timer resolution")
+    print(f"bench: wrote {RESULTS_FILE.relative_to(ROOT).as_posix()} "
+          f"in {time.monotonic() - started:.0f}s" + (f", {failures} failure(s)" if failures else ""))
+    return 0 if failures == 0 else 1
+
+
+# --------------------------------------------------------------------------- site
+
+def cmd_site(args) -> int:
+    catalog = load_json("algorithms.json")
+    langs = [l for l in all_languages() if not l.get("internal")]
+    sources: dict[str, dict[str, dict]] = {}
+    for lang in langs:
+        for algo in catalog["algorithms"]:
+            path = source_path(lang, algo["id"])
+            if path and path.exists():
+                sources.setdefault(lang["id"], {})[algo["id"]] = {
+                    "path": path.relative_to(ROOT).as_posix(),
+                    "code": path.read_text(encoding="utf-8").replace("\r\n", "\n"),
+                }
+    data = {
+        "generated": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "families": catalog["families"],
+        "algorithms": catalog["algorithms"],
+        "languages": [{"id": l["id"], "name": l["name"], "ext": l["ext"],
+                       "dir": l["dir"]} for l in langs],
+        "distributions": DISTRIBUTIONS,
+        "sources": sources,
+        "results": load_results() if RESULTS_FILE.exists() else None,
+    }
+    SITE_DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SITE_DATA_FILE.write_text(
+        "// Generated by tools/sortlab.py site. Do not edit by hand.\n"
+        "window.SORTLAB_DATA = " + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        + ";\n", encoding="utf-8")
+    impl_count = sum(len(v) for v in sources.values())
+    print(f"site: wrote {SITE_DATA_FILE.relative_to(ROOT).as_posix()} "
+          f"({len(catalog['algorithms'])} algorithms, {len(langs)} languages, "
+          f"{impl_count} implementations)")
+    return 0
+
+
+def cmd_all(args) -> int:
+    for step in (cmd_test, cmd_bench, cmd_site):
+        code = step(args)
+        if code != 0:
+            return code
+    return 0
+
+
+# --------------------------------------------------------------------------- entry point
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="sortlab", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def common(p, algo=True):
+        p.add_argument("--lang", nargs="+", metavar="ID", help="only these languages")
+        if algo:
+            p.add_argument("--algo", nargs="+", metavar="ID", help="only these algorithms")
+
+    def bench_options(p):
+        p.add_argument("--quick", action="store_true",
+                       help=f"sizes {QUICK_SIZES} and a 1s budget instead of {FULL_SIZES} and 5s")
+        p.add_argument("--sizes", type=lambda s: [int(x) for x in s.split(",")],
+                       help="comma-separated input sizes, e.g. 100,1000")
+        p.add_argument("--dist", nargs="+", choices=DISTRIBUTIONS, help="only these distributions")
+        p.add_argument("--repeats", type=int, default=3, help="timed runs per cell (median is kept)")
+        p.add_argument("--warmups", type=int, default=1, help="untimed runs before timing")
+        p.add_argument("--budget", type=float,
+                       help="skip a size when its predicted single-run time exceeds this many seconds")
+        p.add_argument("--seed", type=int, default=42, help="input generator seed")
+
+    common(sub.add_parser("build", help="compile the languages that need it"), algo=False)
+    common(sub.add_parser("test", help="run tests/cases.json against every implementation"))
+    bench = sub.add_parser("bench", help="time every implementation, write results/latest.json")
+    common(bench)
+    bench_options(bench)
+    sub.add_parser("site", help="generate site/data.js from the catalogs, sources and results")
+    everything = sub.add_parser("all", help="test, bench and site in one go")
+    common(everything)
+    bench_options(everything)
+
+    args = parser.parse_args(argv)
+    handlers = {"build": cmd_build, "test": cmd_test, "bench": cmd_bench, "site": cmd_site,
+                "all": cmd_all}
+    return handlers[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

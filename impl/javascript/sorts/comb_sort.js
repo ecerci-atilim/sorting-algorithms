@@ -1,0 +1,20 @@
+"use strict";
+
+// Comb sort: bubble sort over a gap that shrinks by a factor of 1.3.
+module.exports = function combSort(a) {
+  const n = a.length;
+  let gap = n;
+  let swapped = true;
+  while (gap > 1 || swapped) {
+    gap = Math.max(1, Math.floor((gap * 10) / 13));
+    swapped = false;
+    for (let i = 0; i + gap < n; i++) {
+      if (a[i] > a[i + gap]) {
+        const t = a[i];
+        a[i] = a[i + gap];
+        a[i + gap] = t;
+        swapped = true;
+      }
+    }
+  }
+};

@@ -1,0 +1,84 @@
+{
+  "$comment": "Language catalog. Every command is an argument list run with `dir` as the working directory (no shell). `$PYTHON` is replaced by the interpreter running tools/sortlab.py. Arguments containing * are glob-expanded by the orchestrator. On Windows a relative executable path also matches `<path>.exe`.",
+  "languages": [
+    {
+      "id": "python",
+      "name": "Python",
+      "dir": "impl/python",
+      "srcDir": "sorts",
+      "ext": ".py",
+      "requires": [],
+      "build": null,
+      "run": ["$PYTHON", "run.py"],
+      "version": ["$PYTHON", "--version"]
+    },
+    {
+      "id": "javascript",
+      "name": "JavaScript",
+      "dir": "impl/javascript",
+      "srcDir": "sorts",
+      "ext": ".js",
+      "requires": ["node"],
+      "build": null,
+      "run": ["node", "run.js"],
+      "version": ["node", "--version"]
+    },
+    {
+      "id": "c",
+      "name": "C",
+      "dir": "impl/c",
+      "srcDir": "sorts",
+      "ext": ".c",
+      "requires": ["gcc"],
+      "build": ["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-static", "-o", "build/sortlab", "run.c", "sorts/*.c"],
+      "run": ["build/sortlab"],
+      "version": ["gcc", "--version"]
+    },
+    {
+      "id": "cpp",
+      "name": "C++",
+      "dir": "impl/cpp",
+      "srcDir": "sorts",
+      "ext": ".cpp",
+      "requires": ["g++"],
+      "build": ["g++", "-O2", "-std=c++17", "-Wall", "-Wextra", "-static", "-o", "build/sortlab", "run.cpp", "sorts/*.cpp"],
+      "run": ["build/sortlab"],
+      "version": ["g++", "--version"]
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "dir": "impl/rust",
+      "srcDir": "src/sorts",
+      "ext": ".rs",
+      "requires": ["cargo"],
+      "build": ["cargo", "build", "--release", "--quiet"],
+      "run": ["target/release/sortlab"],
+      "version": ["rustc", "--version"]
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "dir": "impl/go",
+      "srcDir": "sorts",
+      "ext": ".go",
+      "requires": ["go"],
+      "build": ["go", "build", "-o", "build/", "."],
+      "run": ["build/sortlab"],
+      "version": ["go", "version"]
+    },
+    {
+      "id": "reference",
+      "name": "Instrumented reference (JS)",
+      "internal": true,
+      "$comment": "The visualizer's instrumented implementations (site/js/algorithms.js), run under the same contract so the code that produces the operation counts and animations is tested too. Prints a third line with operation counts.",
+      "dir": "tools",
+      "srcDir": null,
+      "ext": null,
+      "requires": ["node"],
+      "build": null,
+      "run": ["node", "reference_runner.js"],
+      "version": ["node", "--version"]
+    }
+  ]
+}
