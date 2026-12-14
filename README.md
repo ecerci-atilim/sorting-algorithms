@@ -6,9 +6,9 @@ HTML page that lists, compares and animates them.
 
 | | |
 |---|---|
-| Algorithms | bubble, cocktail shaker, gnome, selection, pancake, cycle, insertion, shell, comb, merge, quick (Hoare), heap, counting, pigeonhole, radix (LSD), gravity (bead) |
+| Algorithms | bubble, cocktail shaker, gnome, odd-even, selection, pancake, cycle, insertion, binary insertion, shell, comb, merge (top-down and bottom-up), quick (Hoare, Lomuto, 3-way), intro, heap, counting, pigeonhole, radix (LSD), gravity (bead); plus each language's built-in sort as a baseline |
 | Languages | Python, JavaScript, C, C++, Rust, Go, Java, C#, Julia, MATLAB, GNU Octave; C and C++ also built with Clang |
-| Views | catalog, algorithm × language coverage, benchmark heatmap, per-algorithm charts, visualizer (bars, color bars, dots, spiral, circle, chords, ring, mesh; optional sound) |
+| Views | catalog, algorithm × language coverage, benchmark heatmap, per-algorithm charts and measured growth, visualizer (bars, color bars, dots, spiral, circle, chords, ring, mesh; optional sound) |
 
 ## Quick start
 
@@ -43,6 +43,7 @@ impl/<language>/       one runner + one file per algorithm (e.g. impl/rust/src/s
 site/js/algorithms.js  instrumented reference used by the visualizer and for operation counts
 tools/sortlab.py       orchestrator: build, test, bench, site
 tools/reference_runner.js  runs the instrumented reference under the same contract
+tools/quick_sort_killer.js  builds the test input that forces intro sort's heap sort fallback
 results/latest.json    benchmark results (machine, toolchains, timings, counts)
 site/                  the HTML page; site/data.js is generated
 ```
@@ -53,8 +54,27 @@ site/                  the HTML page; site/data.js is generated
 are fixed. Every entry in `algorithms.json` has a `variant` field that fixes
 them (pivot rule, partition scheme, gap sequence, buffer handling, ...), and
 every implementation follows it. That is what makes timings and counts
-comparable across languages. A different variant is a different catalog entry
-(for example a future `quick-sort-lomuto`).
+comparable across languages. A different variant is a different catalog entry:
+quick sort has three, `quick-sort-hoare`, `quick-sort-lomuto` and `quick-sort-3way`,
+and merge sort two.
+
+`builtin-sort` is the exception: it calls each language's own library sort
+(C `qsort`, C++ `std::sort`, Rust `sort_unstable`, Go `slices.Sort`, Java
+`Arrays.sort`, C# `Array.Sort`, Python `list.sort`, JavaScript `Array.prototype.sort`,
+Julia `sort!`, MATLAB and Octave `sort`). Those are different algorithms, so the
+entry is marked `baseline` in `algorithms.json`: it shows how far the hand-written
+sorts of a language are from what that language ships, and has no instrumented
+version, no operation counts and no animation.
+
+Intro sort only falls back to heap sort when quick sort keeps picking bad pivots,
+which no ordinary input does. So that the fallback is tested in every language,
+`tests/cases.json` has a `quick-sort-killer` case: a permutation of 0..199 made
+with McIlroy's adversary ("A Killer Adversary for Quicksort", 1999) by
+`node tools/quick_sort_killer.js 200`. It runs the reference intro sort with a
+comparison that fixes each value only when the sort first needs it, always in the
+way that makes the pivot a poor split. On the result, the depth limit runs out and
+heap sort sorts 172 of the 200 elements; the tool checks this. If intro sort's
+variant changes, rebuild the case with it.
 
 Some entries only work on a modest value range. Counting, pigeonhole and gravity
 sort allocate one counter, list or bead column per possible value, so they skip
@@ -106,7 +126,7 @@ then one file per language named after the id with dashes turned into
 underscores, register it in that language's runner (C, C++, Rust, Go, Java, C#
 and Julia keep a small table; Python, JavaScript and MATLAB/Octave load the file
 by name), and add an
-instrumented version to `site/js/algorithms.js`. Run `test`.
+instrumented version to `site/js/algorithms.js` (a `baseline` entry has none). Run `test`.
 
 **A language:** create `impl/<language>/` with a runner that follows the
 contract and a source folder with one file per algorithm, then add an entry
@@ -183,7 +203,66 @@ player hands it the values touched since the last frame, scaled to 0..1.
   loop and waits while it runs more than 25% slower than the best time seen on
   this machine (kept in `bench/speed-check.json`, up to 10 minutes). Two earlier
   `all` runs that started measuring right after the tests came out 2-3x slow for
-  their first languages.
+  their first languages. If the CPU is still slow after 10 minutes, `bench`
+  measures anyway and at the end names those languages along with the command to
+  rerun only them (`bench --lang ...` replaces only their cells). In one
+  `all --quick` run the CPU stayed slow for over an hour. Eight of 13 languages
+  were measured this way, and their median timings came out 1.7-3.7x above the
+  previous run. Go passed the check but still came out 1.6x slow, because the
+  check runs only before each language and misses a slowdown that starts while
+  a language is being measured. After a rerun of those nine with `--lang`, all
+  13 matched the previous run (medians 0.98-1.08x). When a run took much longer
+  than usual, compare it with the last good one before trusting it.
+- **Measured growth** on each algorithm page compares the two largest sizes from
+  1,000 up: an exponent k means the count or time grew like n^k, so 1 is linear,
+  a little over 1 is n log n and 2 is quadratic. Counts give exact exponents; the
+  time exponent is the median over the languages timed at both sizes. It is how
+  the catalog's best and worst cases show up in the data: insertion sort's
+  comparisons grow like n^2.02 on random input and n^1.00 on sorted input.
+- Variants of one algorithm can grow differently. On few-unique input (10
+  distinct values) at n = 10,000, Hoare quick sort made 161,311 comparisons,
+  3-way quick sort 48,190 and Lomuto quick sort 5,034,512. Lomuto keeps every
+  value equal to the pivot on one side, so once a range holds a single value,
+  each partition splits off only the pivot. Its comparisons grow like n^1.97
+  there and n^1.12 on random input. 3-way partitioning sets the equal values
+  aside in one pass and grows like n^0.95 there. In time, at n = 10,000 few-unique,
+  C took 0.15 ms for Hoare, 0.11 ms for 3-way and 1.31 ms for Lomuto, and Python
+  7.1, 2.1 and 107 ms. On random input Lomuto makes fewer comparisons than Hoare
+  (151,772 to 178,480) and was as fast or a little faster in most languages.
+- Binary insertion sort finds each insertion point by binary search. On random
+  input at n = 1,000 it made 8,566 comparisons to insertion sort's 241,902, but
+  the same 241,907 writes, because it still shifts the larger values one place
+  at a time: its comparisons grow like n^1.14 and its writes like n^2.02. On
+  sorted input it makes more comparisons than insertion sort (7,987 to 999),
+  because it searches even when the value is already in place.
+  In time it depends on the compiler more than on the counts. Its shift loop
+  only copies, so GCC turns it into a call to `memmove` and Clang into 16-byte
+  SSE moves of two values at a time, while insertion sort's loop compares and
+  moves in each step. At n = 10,000 random, insertion sort took 5.7 ms in C and
+  binary insertion 2.2 ms (Clang: 8.3 and 2.8, Java: 14.8 and 2.6), but C# took
+  12.2 ms for both, MATLAB 43 and 42, and Julia 6.0 and 10.0.
+- The built-in sort is a baseline, not a fair race: each library may use any
+  algorithm and may look at the input first. On random input at n = 10,000,
+  against the same language's hand-written intro sort:
+  - Much faster where the library is compiled and the hand-written loops are
+    not: Octave 1.4 ms to 609 ms, Python 0.81 to 6.1, MATLAB 0.14 to 0.72.
+    Octave's built-in timings range from 0.07 to 1.4 ms with no trend in n, so
+    there only the size of the gap is meaningful.
+  - Much faster in Rust (`sort_unstable`, 0.070 to 0.38) and Julia (`sort!`,
+    0.042 to 0.42). Julia's `sort!` first checks whether the input is already
+    sorted, then considers counting sort and radix sort for integers and only then
+    quick sort. On these inputs it beat the hand-written counting sort too
+    (0.12 ms).
+  - About even: C++ `std::sort` 0.33 to 0.37, Go `slices.Sort` 0.44 to 0.41,
+    Java `Arrays.sort` 0.73 to 0.86.
+  - Slower: C `qsort` 0.68 to 0.40 (it calls the comparison function through a
+    pointer for every comparison), and JavaScript `sort` with a comparison
+    function 1.50 to 0.71 (still 3-4x slower after 50 warm-up runs).
+  - Unsettled: C# `Array.Sort` 1.45 to 0.99. Repeated by hand, with 1 or 50
+    warm-up runs, it ranged from even to about 2x slower.
+
+  On sorted input, Rust, Julia and Go return in 2-5 µs, while C `qsort` takes
+  0.19 ms and C# 0.72 ms.
 - Timings still move between runs. Compare languages within one run, and treat
   n = 100 timings of compiled languages as indicative only.
 - Very short runs can measure as 0 ns when they are below a timer's resolution;

@@ -186,6 +186,23 @@
       }
     },
 
+    "odd-even-sort"(A) {
+      const n = A.n;
+      let swapped = true;
+      while (swapped) {
+        swapped = false;
+        for (let start = 1; start >= 0; start--) {
+          // Odd phase (pairs starting at 1, 3, ...), then even phase (0, 2, ...).
+          for (let i = start; i + 1 < n; i += 2) {
+            if (A.cmp(A.get(i), A.get(i + 1), i, i + 1) > 0) {
+              A.swap(i, i + 1);
+              swapped = true;
+            }
+          }
+        }
+      }
+    },
+
     "selection-sort"(A) {
       const n = A.n;
       for (let i = 0; i < n - 1; i++) {
@@ -263,6 +280,22 @@
       }
     },
 
+    "binary-insertion-sort"(A) {
+      for (let i = 1; i < A.n; i++) {
+        const key = A.get(i);
+        // First position in a[0..i) whose value is greater than key.
+        let lo = 0;
+        let hi = i;
+        while (lo < hi) {
+          const mid = lo + ((hi - lo) >> 1);
+          if (A.cmp(key, A.get(mid), -1, mid) < 0) hi = mid;
+          else lo = mid + 1;
+        }
+        for (let j = i; j > lo; j--) A.set(j, A.get(j - 1));
+        A.set(lo, key);
+      }
+    },
+
     "shell-sort"(A) {
       const n = A.n;
       let h = 1;
@@ -327,6 +360,35 @@
       sort(0, A.n);
     },
 
+    "merge-sort-bottom-up"(A) {
+      const n = A.n;
+      const buf = A.aux(n);
+      for (let width = 1; width < n; width *= 2) {
+        for (let lo = 0; lo + width < n; lo += 2 * width) {
+          const mid = lo + width;
+          const hi = Math.min(lo + 2 * width, n);
+          for (let k = lo; k < hi; k++) buf.set(k, A.get(k));
+          let i = lo;
+          let j = mid;
+          for (let k = lo; k < hi; k++) {
+            if (j >= hi) A.set(k, buf.get(i++));
+            else if (i >= mid) A.set(k, buf.get(j++));
+            else {
+              const x = buf.get(i);
+              const y = buf.get(j);
+              if (A.cmp(x, y, i, j) <= 0) {
+                A.set(k, x);
+                i++;
+              } else {
+                A.set(k, y);
+                j++;
+              }
+            }
+          }
+        }
+      }
+    },
+
     "quick-sort-hoare"(A) {
       const partition = (lo, hi) => {
         const pivot = A.get(lo + ((hi - lo) >> 1));
@@ -352,6 +414,152 @@
         }
       };
       sort(0, A.n - 1);
+    },
+
+    "quick-sort-lomuto"(A) {
+      const partition = (lo, hi) => {
+        A.swap(lo + ((hi - lo) >> 1), hi);
+        const pivot = A.get(hi);
+        let i = lo;
+        for (let j = lo; j < hi; j++) {
+          if (A.cmp(A.get(j), pivot, j, hi) < 0) {
+            if (i !== j) A.swap(i, j);
+            i++;
+          }
+        }
+        if (i !== hi) A.swap(i, hi);
+        return i;
+      };
+      const sort = (lo, hi) => {
+        while (lo < hi) {
+          const p = partition(lo, hi);
+          if (p - lo < hi - p) {
+            sort(lo, p - 1);
+            lo = p + 1;
+          } else {
+            sort(p + 1, hi);
+            hi = p - 1;
+          }
+        }
+      };
+      sort(0, A.n - 1);
+    },
+
+    "quick-sort-3way"(A) {
+      const sort = (lo, hi) => {
+        while (lo < hi) {
+          const pivot = A.get(lo + ((hi - lo) >> 1));
+          let lt = lo;
+          let i = lo;
+          let gt = hi;
+          while (i <= gt) {
+            const x = A.get(i);
+            if (A.cmp(x, pivot, i, -1) < 0) {
+              if (lt !== i) A.swap(lt, i);
+              lt++;
+              i++;
+            } else if (A.cmp(x, pivot, i, -1) > 0) {
+              if (i !== gt) A.swap(i, gt);
+              gt--;
+            } else {
+              i++;
+            }
+          }
+          if (lt - lo < hi - gt) {
+            sort(lo, lt - 1);
+            lo = gt + 1;
+          } else {
+            sort(gt + 1, hi);
+            hi = lt - 1;
+          }
+        }
+      };
+      sort(0, A.n - 1);
+    },
+
+    "intro-sort"(A) {
+      const n = A.n;
+      if (n < 2) return;
+      // heap-sort's sift-down on the heap a[base..base+size), heap index k at a[base + k].
+      const siftDown = (base, i, size) => {
+        for (;;) {
+          let child = 2 * i + 1;
+          if (child >= size) return;
+          let cv = A.get(base + child);
+          if (child + 1 < size) {
+            const rv = A.get(base + child + 1);
+            if (A.cmp(rv, cv, base + child + 1, base + child) > 0) {
+              child++;
+              cv = rv;
+            }
+          }
+          if (A.cmp(cv, A.get(base + i), base + child, base + i) <= 0) return;
+          A.swap(base + i, base + child);
+          i = child;
+        }
+      };
+      const heapSort = (lo, hi) => {
+        const size = hi - lo + 1;
+        for (let i = Math.floor(size / 2) - 1; i >= 0; i--) siftDown(lo, i, size);
+        for (let end = size - 1; end > 0; end--) {
+          A.swap(lo, lo + end);
+          siftDown(lo, 0, end);
+        }
+      };
+      const partition = (lo, hi, pivot) => {
+        let i = lo - 1;
+        let j = hi + 1;
+        for (;;) {
+          do i++; while (A.cmp(A.get(i), pivot, i, -1) < 0);
+          do j--; while (A.cmp(A.get(j), pivot, j, -1) > 0);
+          if (i >= j) return j;
+          A.swap(i, j);
+        }
+      };
+      const loop = (lo, hi, depth) => {
+        while (hi - lo + 1 > 16) {
+          if (depth === 0) {
+            heapSort(lo, hi);
+            return;
+          }
+          depth--;
+          const mid = lo + ((hi - lo) >> 1);
+          const x = A.get(lo);
+          const y = A.get(mid);
+          const z = A.get(hi);
+          let pivot;
+          if (A.cmp(x, y, lo, mid) < 0) {
+            if (A.cmp(y, z, mid, hi) < 0) pivot = y;
+            else if (A.cmp(x, z, lo, hi) < 0) pivot = z;
+            else pivot = x;
+          } else if (A.cmp(x, z, lo, hi) < 0) pivot = x;
+          else if (A.cmp(y, z, mid, hi) < 0) pivot = z;
+          else pivot = y;
+          const p = partition(lo, hi, pivot);
+          if (p - lo < hi - p) {
+            loop(lo, p, depth);
+            lo = p + 1;
+          } else {
+            loop(p + 1, hi, depth);
+            hi = p;
+          }
+        }
+      };
+      let lg = 0;
+      for (let m = n; m > 1; m = Math.floor(m / 2)) lg++;
+      loop(0, n - 1, 2 * lg);
+      // The final pass is insertion-sort over the whole array.
+      for (let i = 1; i < n; i++) {
+        const key = A.get(i);
+        let j = i;
+        while (j > 0) {
+          const x = A.get(j - 1);
+          if (A.cmp(x, key, j - 1, -1) <= 0) break;
+          A.set(j, x);
+          j--;
+        }
+        A.set(j, key);
+      }
     },
 
     "heap-sort"(A) {

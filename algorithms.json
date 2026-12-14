@@ -1,11 +1,13 @@
 {
-  "$comment": "Single source of truth for the algorithm catalog. Every implementation, in every language, must follow the pinned `variant` exactly so that metrics stay comparable across languages. `maxN` caps the benchmark sizes. `benchGrowth` overrides the growth exponent the benchmark uses to predict the next size's run time (default: 2 when the average time is n^2, otherwise 1.15).",
+  "$comment": "Single source of truth for the algorithm catalog. Every implementation, in every language, must follow the pinned `variant` exactly so that metrics stay comparable across languages. `maxN` caps the benchmark sizes. `benchGrowth` overrides the growth exponent the benchmark uses to predict the next size's run time (default: 2 when the average time is n^2, otherwise 1.15). `baseline` marks the built-in sort entry: each language runs its own library sort there, so it has no single variant, no instrumented reference and no operation counts.",
   "families": [
     { "id": "exchange", "name": "Exchange", "description": "Sort by repeatedly swapping out-of-order pairs." },
     { "id": "selection", "name": "Selection", "description": "Repeatedly select the next element and put it in its final place." },
     { "id": "insertion", "name": "Insertion", "description": "Grow a sorted region by inserting one element at a time." },
     { "id": "merge", "name": "Merge", "description": "Split, sort the parts, merge the sorted parts." },
-    { "id": "distribution", "name": "Distribution", "description": "Place elements by key value instead of comparing them." }
+    { "id": "distribution", "name": "Distribution", "description": "Place elements by key value instead of comparing them." },
+    { "id": "hybrid", "name": "Hybrid", "description": "Combine algorithms, switching between them by range size or recursion depth." },
+    { "id": "builtin", "name": "Built-in", "description": "The language's own standard-library sort: a baseline, and a different algorithm in each language." }
   ],
   "algorithms": [
     {
@@ -49,6 +51,20 @@
       "maxN": 10000,
       "summary": "A garden gnome sorting flower pots: step forward while the two pots are in order, otherwise swap them and step back.",
       "variant": "i = 0. While i < n: if i == 0 or a[i-1] <= a[i], then i = i + 1; otherwise swap a[i-1] and a[i], then i = i - 1. The plain version: after a swap the gnome walks back one step at a time, with no jump back to where it was."
+    },
+    {
+      "id": "odd-even-sort",
+      "name": "Odd-Even Sort (Brick Sort)",
+      "family": "exchange",
+      "comparison": true,
+      "time": { "best": "n", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": true,
+      "inPlace": true,
+      "adaptive": true,
+      "maxN": 10000,
+      "summary": "Bubble sort for parallel hardware: each phase compares disjoint neighbouring pairs, first the pairs that start at odd indices, then those at even ones, so all the pairs of a phase could be compared and swapped at the same time. Here they run one after another.",
+      "variant": "Repeat rounds until a round makes no swap. A round is an odd phase, which compares a[i] and a[i+1] for i = 1, 3, 5, ... while i + 1 < n and swaps them when a[i] > a[i+1], then an even phase that does the same for i = 0, 2, 4, ...."
     },
     {
       "id": "selection-sort",
@@ -107,6 +123,20 @@
       "variant": "For i in [1, n): key = a[i]; shift (not swap) elements of a[0..i) that are > key one step right; write key into the gap."
     },
     {
+      "id": "binary-insertion-sort",
+      "name": "Binary Insertion Sort",
+      "family": "insertion",
+      "comparison": true,
+      "time": { "best": "n log n", "average": "n^2", "worst": "n^2" },
+      "space": "1",
+      "stable": true,
+      "inPlace": true,
+      "adaptive": true,
+      "maxN": 10000,
+      "summary": "Insertion sort that finds each insertion point by binary search: about n log n comparisons instead of about n^2 / 4, but the elements move just as often, so the time stays quadratic.",
+      "variant": "For i in [1, n): key = a[i]; binary search a[0..i) for the first position whose value is greater than key, so equal keys keep their order: lo = 0, hi = i; while lo < hi { mid = lo + (hi - lo) / 2; if key < a[mid] then hi = mid else lo = mid + 1 }. Then shift a[lo..i) one step right (for j from i down to lo + 1: a[j] = a[j-1]) and write key into a[lo], also when lo == i."
+    },
+    {
       "id": "shell-sort",
       "name": "Shell Sort",
       "family": "insertion",
@@ -146,6 +176,19 @@
       "variant": "Top-down. One auxiliary buffer of size n allocated once. sort(lo, hi) on half-open ranges, mid = lo + (hi - lo) / 2, sort both halves, then copy a[lo..hi) to the buffer and merge back into a, taking from the left half on ties (<=)."
     },
     {
+      "id": "merge-sort-bottom-up",
+      "name": "Merge Sort (Bottom-Up)",
+      "family": "merge",
+      "comparison": true,
+      "time": { "best": "n log n", "average": "n log n", "worst": "n log n" },
+      "space": "n",
+      "stable": true,
+      "inPlace": false,
+      "adaptive": false,
+      "summary": "Merge sort without recursion: merge neighbouring runs of 1 element, then of 2, 4, 8, ... until one run is left.",
+      "variant": "One auxiliary buffer of size n allocated once. For width = 1, 2, 4, ... while width < n: for lo = 0, 2 * width, 4 * width, ... while lo + width < n: mid = lo + width, hi = min(lo + 2 * width, n); copy a[lo..hi) to the buffer and merge back into a, taking from the left run on ties (<=), as merge-sort does."
+    },
+    {
       "id": "quick-sort-hoare",
       "name": "Quick Sort (Hoare)",
       "family": "exchange",
@@ -157,6 +200,45 @@
       "adaptive": false,
       "summary": "Partitions around a pivot with two pointers moving towards each other, then sorts both sides.",
       "variant": "Inclusive range [lo, hi]. pivot = a[lo + (hi - lo) / 2] (value). Hoare partition: i = lo - 1, j = hi + 1; loop { do i++ while a[i] < pivot; do j-- while a[j] > pivot; if i >= j return j; swap a[i], a[j] }. Parts are [lo, j] and [j+1, hi]. Recurse into the smaller part and loop on the larger one, so stack depth stays O(log n)."
+    },
+    {
+      "id": "quick-sort-lomuto",
+      "name": "Quick Sort (Lomuto)",
+      "family": "exchange",
+      "comparison": true,
+      "time": { "best": "n log n", "average": "n log n", "worst": "n^2" },
+      "space": "log n",
+      "stable": false,
+      "inPlace": true,
+      "adaptive": false,
+      "summary": "Quick sort with the one-pointer partition found in many textbooks. It is simpler than Hoare's but swaps more, and every value equal to the pivot ends up on the same side, so inputs with many duplicates make it quadratic.",
+      "variant": "Inclusive range [lo, hi]. m = lo + (hi - lo) / 2; swap a[m] and a[hi]; pivot = a[hi]. Lomuto partition: i = lo; for j in [lo, hi): if a[j] < pivot { swap a[i] and a[j] if i != j; i = i + 1 }. Then swap a[i] and a[hi] if i != hi; the pivot is now at p = i. Parts are [lo, p - 1] and [p + 1, hi]. Recurse into the smaller part and loop on the larger one, so stack depth stays O(log n)."
+    },
+    {
+      "id": "quick-sort-3way",
+      "name": "Quick Sort (3-Way)",
+      "family": "exchange",
+      "comparison": true,
+      "time": { "best": "n", "average": "n log n", "worst": "n^2" },
+      "space": "log n",
+      "stable": false,
+      "inPlace": true,
+      "adaptive": false,
+      "summary": "Dijkstra's Dutch national flag partition splits a range into the values less than, equal to and greater than the pivot. The equal block is finished at once, so k distinct values take about n log k time instead of n log n.",
+      "variant": "Inclusive range [lo, hi]; pivot = a[lo + (hi - lo) / 2] (value). lt = lo, i = lo, gt = hi. While i <= gt: x = a[i]; if x < pivot { swap a[lt] and a[i] if lt != i; lt = lt + 1; i = i + 1 } else if x > pivot { swap a[i] and a[gt] if i != gt; gt = gt - 1 } else i = i + 1. Now a[lo..lt) < pivot, a[lt..gt] = pivot and a(gt..hi] > pivot. Parts are [lo, lt - 1] and [gt + 1, hi]. Recurse into the smaller part and loop on the larger one."
+    },
+    {
+      "id": "intro-sort",
+      "name": "Intro Sort",
+      "family": "hybrid",
+      "comparison": true,
+      "time": { "best": "n log n", "average": "n log n", "worst": "n log n" },
+      "space": "log n",
+      "stable": false,
+      "inPlace": true,
+      "adaptive": false,
+      "summary": "Musser's introspective sort, the design behind C++ std::sort: quick sort with a median-of-three pivot that switches to heap sort when the recursion gets too deep, so the worst case stays n log n, and leaves ranges of up to 16 elements for one insertion sort pass at the end.",
+      "variant": "If n < 2, stop. lg = 0, m = n; while m > 1 { m = m / 2 (integer division); lg = lg + 1 }. Run loop(0, n - 1, 2 * lg), then insertion-sort over the whole array. loop(lo, hi, depth): while hi - lo + 1 > 16 { if depth == 0 { heap-sort a[lo..hi] exactly as heap-sort does, heap index k being a[lo + k]; return } depth = depth - 1; mid = lo + (hi - lo) / 2; x = a[lo], y = a[mid], z = a[hi]; pivot = x < y ? (y < z ? y : (x < z ? z : x)) : (x < z ? x : (y < z ? z : y)); p = the Hoare partition of [lo, hi] around that value, as in quick-sort-hoare; parts [lo, p] and [p + 1, hi]: recurse loop on the smaller part with depth and continue the while loop with the larger one }. Ranges of 16 or fewer elements are left for the final insertion sort."
     },
     {
       "id": "heap-sort",
@@ -224,6 +306,20 @@
       "benchGrowth": 2,
       "summary": "An abacus on its side: every element is a row of beads, one rod per value level, and gravity pulls the beads toward the end of the array, one rod at a time from the top. The bars visibly pour to the right. Work grows with n times m = max - min, so it only suits small value ranges. Values are rebuilt from bead counts, not moved.",
       "variant": "Keys key(x) = x - min (>= 0, so negatives work); m = max - min; keep a copy of the keys and count them: cnt[v] = the number of keys equal to v, for v in [0, m]. a[i] always holds min + the number of beads in row i, so a starts unchanged. c = 0. For each rod t from m - 1 down to 0 (top layer first): c = c + cnt[t + 1], now the number of keys > t, the beads on rod t. Then for i in [0, n): row i loses its bead on rod t if key[i] > t and gains one if i >= n - c; when exactly one of the two holds, read a[i] and write a[i] - 1 or a[i] + 1. After rod 0 the array is sorted."
+    },
+    {
+      "id": "builtin-sort",
+      "name": "Built-in Sort",
+      "family": "builtin",
+      "comparison": true,
+      "baseline": true,
+      "time": { "best": "varies", "average": "n log n", "worst": "varies" },
+      "space": "varies",
+      "stable": null,
+      "inPlace": null,
+      "adaptive": null,
+      "summary": "Each language's own standard-library sort, as a baseline for that language: how far the hand-written sorts are from what the language ships. It is a different algorithm in every language (introsort, pdqsort, dual-pivot quick sort, Timsort or Powersort, radix sort), so compare it within a language, not across languages. There is no instrumented version, so it has no operation counts and no animation.",
+      "variant": "The standard-library sort on the runner's own array, called the usual way: C qsort with a comparator that does not overflow; C++ std::sort; Rust slice::sort_unstable; Go slices.Sort; Java Arrays.sort(long[]); C# Array.Sort; Python list.sort; JavaScript Array.prototype.sort with (x, y) => x - y; Julia sort!; MATLAB and Octave sort."
     }
   ]
 }

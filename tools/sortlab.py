@@ -68,7 +68,8 @@ def source_path(lang: dict, algo_id: str) -> Path | None:
 
 def is_implemented(lang: dict, algo_id: str) -> bool:
     if lang.get("internal"):
-        return True
+        # The instrumented reference has every algorithm except the built-in baseline.
+        return not any(a["id"] == algo_id and a.get("baseline") for a in all_algorithms())
     path = source_path(lang, algo_id)
     return path is not None and path.exists()
 
@@ -529,8 +530,9 @@ def speed_check_seconds() -> float:
     return best
 
 
-def wait_for_full_speed(limit: float = 600.0) -> None:
-    """Wait while the CPU runs clearly slower than it can.
+def wait_for_full_speed(limit: float = 600.0) -> float | None:
+    """Wait while the CPU runs clearly slower than it can; return the slowdown
+    factor if it gave up waiting, else None.
 
     After a few minutes of load on every core (the tests), this machine kept its
     cores about 3x slower for a minute or more: a C merge sort at n = 10,000 took
@@ -559,7 +561,7 @@ def wait_for_full_speed(limit: float = 600.0) -> None:
         if time.monotonic() - started > limit:
             print(f"    still {now / best:.1f}x slower than usual after {limit:.0f}s; measuring anyway",
                   flush=True)
-            return
+            return now / best
         if not waited:
             print(f"    CPU {now / best:.1f}x slower than usual (heat or power limit); waiting",
                   flush=True)
@@ -567,6 +569,7 @@ def wait_for_full_speed(limit: float = 600.0) -> None:
         time.sleep(5)
     if waited:
         print(f"    back to full speed after {time.monotonic() - started:.0f}s", flush=True)
+    return None
 
 
 def machine_info() -> dict:
@@ -637,9 +640,11 @@ def cmd_bench(args) -> int:
     print(f"bench: running on {placement}")
     started = time.monotonic()
     failures = 0
+    slow: list[str] = []
     runs_per_cell = args.warmups + args.repeats
     for lang in timed:
-        wait_for_full_speed()
+        if wait_for_full_speed() is not None:
+            slow.append(lang["id"])
         results["toolchains"][lang["id"]] = toolchain_info(lang)
         print(f"  {lang['name']}  ({results['toolchains'][lang['id']]['version']})", flush=True)
         # One round per size, smallest first: a size is skipped when the previous
@@ -700,6 +705,8 @@ def cmd_bench(args) -> int:
     if reference:
         print("  operation counts (instrumented reference)")
         for algo in algos:
+            if not is_implemented(reference, algo["id"]):
+                continue
             for dist in dists:
                 for n in sizes:
                     if algo.get("maxN") and n > algo["maxN"]:
@@ -735,6 +742,10 @@ def cmd_bench(args) -> int:
         print(f"bench: note: {zeros} cell(s) measured 0 ns, below that language's timer resolution")
     print(f"bench: wrote {RESULTS_FILE.relative_to(ROOT).as_posix()} "
           f"in {time.monotonic() - started:.0f}s" + (f", {failures} failure(s)" if failures else ""))
+    if slow:
+        print(f"bench: measured on a slowed-down CPU: {', '.join(slow)}; once it is cool, rerun "
+              f"them with: bench{' --quick' if args.quick else ''} --lang {' '.join(slow)}"
+              + (f" --algo {' '.join(args.algo)}" if args.algo else ""))
     return 0 if failures == 0 else 1
 
 

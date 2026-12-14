@@ -113,7 +113,12 @@
 
   // ------------------------------------------------------------------ small pieces
 
+  // The built-in baseline is a different algorithm per language: its properties vary.
+  const VARIES = () => h("span", { class: "muted" }, "Varies");
+  const animatable = (a) => !!T.ALGORITHMS[a.id];
+
   function complexity(expr) {
+    if (expr === "varies") return VARIES();
     const span = h("span", { class: "cx" }, "O(");
     const re = /\^([0-9.]+|[a-z])/g;
     let last = 0;
@@ -127,6 +132,7 @@
   }
 
   function yesNo(v) {
+    if (v == null) return VARIES();
     return h("span", { class: v ? "yes" : "no" }, v ? "Yes" : "No");
   }
 
@@ -312,7 +318,7 @@
     };
 
     const controls = h("div", { class: "viz-controls" },
-      chooser ? select(ALGOS.map((a) => ({ id: a.id, name: a.name })), state.algo,
+      chooser ? select(ALGOS.filter(animatable).map((a) => ({ id: a.id, name: a.name })), state.algo,
         (v) => { state.algo = v; load(); }, "Algorithm") : null,
       h("span", { class: "group" }, "n",
         select(VIZ_SIZES.map((n) => ({ id: n, name: String(n) })), state.n,
@@ -367,7 +373,8 @@
   }
 
   function vizView(params) {
-    const algo = ALGO[params.get("algo")] ? params.get("algo") : "quick-sort-hoare";
+    const asked = ALGO[params.get("algo")];
+    const algo = asked && animatable(asked) ? asked.id : "quick-sort-hoare";
     app.append(h("h1", null, "Visualizer"),
       h("p", { class: "lead" }, "Watch any algorithm run on a generated input, one recorded operation at a time."),
       h("div", { class: "card" }, buildVisualizer({ algoId: algo, chooser: true })));
@@ -376,7 +383,7 @@
   // ------------------------------------------------------------------ algorithm page
 
   function algoView(a, params) {
-    const tags = [
+    const tags = a.baseline ? [FAMILY[a.family].name, "Baseline", "A different algorithm in each language"] : [
       FAMILY[a.family].name,
       a.comparison ? "Comparison sort" : "Non-comparison sort",
       a.stable ? "Stable" : "Not stable",
@@ -384,7 +391,7 @@
       a.adaptive ? "Adaptive" : null,
     ].filter(Boolean);
 
-    app.append(
+    app.append(...[
       h("p", { class: "small" }, h("a", { href: "#/" }, "← Catalog")),
       h("h1", null, a.name),
       h("p", null, tags.map((t) => [h("span", { class: "tag" }, t), " "])),
@@ -393,11 +400,17 @@
         [["Best", a.time.best], ["Average", a.time.average], ["Worst", a.time.worst], ["Extra space", a.space]]
           .map(([label, v]) => h("div", { class: "stat" }, h("div", { class: "label" }, label),
             h("div", { class: "value" }, complexity(v))))),
-      h("div", { class: "card" },
-        h("h2", null, "Pinned variant"),
+      a.baseline ? h("div", { class: "card" },
+        h("h2", null, "What each language calls"),
         h("p", { class: "variant" }, a.variant),
-        h("p", { class: "muted small" }, "Every language implements exactly this, so timings and counts compare like with like.")),
-      h("div", { class: "card" }, h("h2", null, "Visualizer"), buildVisualizer({ algoId: a.id, chooser: false })));
+        h("p", { class: "muted small" },
+          "Not one algorithm, so there is nothing to animate or count. Compare these timings with the other sorts of the same language, not across languages."))
+        : h("div", { class: "card" },
+          h("h2", null, "Pinned variant"),
+          h("p", { class: "variant" }, a.variant),
+          h("p", { class: "muted small" }, "Every language implements exactly this, so timings and counts compare like with like.")),
+      animatable(a) ? h("div", { class: "card" }, h("h2", null, "Visualizer"), buildVisualizer({ algoId: a.id, chooser: false })) : null,
+    ].filter(Boolean));
 
     // code
     const tabs = LANGS.filter((l) => !l.sameSourceAs && hasSource(l.id, a.id)).map((l) => ({
@@ -507,14 +520,77 @@
         h("a", { href: "#/bench" }, "Machine and toolchains")),
       chartEl,
       h("details", { class: "table-view" }, h("summary", null, "Table view"), timingTable));
-    app.append(h("div", { class: "card" },
-      h("h2", null, "Operation counts"),
-      h("p", { class: "muted small" },
-        "Deterministic and language-independent: measured once with the instrumented reference on the benchmark inputs. A swap counts as two reads and two writes."),
-      countsEl));
+    if (!a.baseline) {
+      app.append(h("div", { class: "card" },
+        h("h2", null, "Operation counts"),
+        h("p", { class: "muted small" },
+          "Deterministic and language-independent: measured once with the instrumented reference on the benchmark inputs. A swap counts as two reads and two writes."),
+        countsEl));
+    }
+    app.append(growthCard(a));
     drawChart();
     drawTables();
     onResize(drawChart);
+  }
+
+  // ------------------------------------------------------------------ measured growth
+
+  // k in v ~ n^k between two sizes, or null when either value is not positive.
+  const exponent = (n1, v1, n2, v2) => (v1 > 0 && v2 > 0 ? Math.log(v2 / v1) / Math.log(n2 / n1) : null);
+  const median = (xs) => {
+    const s = [...xs].sort((x, y) => x - y);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  const MIN_GROWTH_N = 1000; // smaller sizes are dominated by fixed costs and timer resolution
+
+  function growthValue(k, title) {
+    if (k == null) return h("td", { class: "num muted", title }, "–");
+    return h("td", { class: "num tabular", title }, "n", h("sup", null, k.toFixed(2)));
+  }
+
+  function countGrowth(a, dist, field) {
+    const sizes = SIZES.filter((n) => n >= MIN_GROWTH_N && counts.has(key(a.id, dist, n)));
+    if (sizes.length < 2) return growthValue(null, "not enough sizes");
+    const [n1, n2] = sizes.slice(-2);
+    const v1 = counts.get(key(a.id, dist, n1))[field];
+    const v2 = counts.get(key(a.id, dist, n2))[field];
+    return growthValue(exponent(n1, v1, n2, v2),
+      `${C.formatInt(v1)} at n = ${C.formatInt(n1)}, ${C.formatInt(v2)} at n = ${C.formatInt(n2)}`);
+  }
+
+  function timeGrowth(a, dist) {
+    const per = [];
+    for (const l of LANGS) {
+      const ts = SIZES.filter((n) => n >= MIN_GROWTH_N)
+        .map((n) => timing.get(key(l.id, a.id, dist, n))).filter((t) => t && t.medianNs > 0);
+      if (ts.length < 2) continue;
+      const [t1, t2] = ts.slice(-2);
+      per.push({ lang: l, k: exponent(t1.n, t1.medianNs, t2.n, t2.medianNs) });
+    }
+    if (!per.length) return growthValue(null, "no language was timed at two sizes of 1,000 or more");
+    per.sort((x, y) => x.k - y.k);
+    return growthValue(median(per.map((p) => p.k)),
+      `Median of ${per.length} languages: ` + per.map((p) => `${p.lang.name} ${p.k.toFixed(2)}`).join(", "));
+  }
+
+  function growthCard(a) {
+    const card = h("div", { class: "card" }, h("h2", null, "Measured growth"));
+    if (!RESULTS) return card;
+    const cols = a.baseline ? [] : [["comparisons", "Comparisons"], ["writes", "Array writes"]];
+    card.append(
+      h("p", { class: "muted small" },
+        "How fast the work grows with n, measured between the two largest sizes from 1,000 up: an exponent k means n to the power k, so about 1 is linear, a little over 1 is n log n, and 2 is quadratic. " +
+        (a.baseline ? "" : "Counts are exact; ") +
+        "time is the median over the languages timed at both sizes (hover for each language)."),
+      h("div", { class: "table-wrap" }, h("table", { class: "growth" },
+        h("thead", null, h("tr", null, h("th", null, "Input"),
+          cols.map(([, label]) => h("th", { class: "num" }, label)), h("th", { class: "num" }, "Time"))),
+        h("tbody", null, DISTS.map((d) => h("tr", null,
+          h("td", null, DIST_NAMES[d] || d),
+          cols.map(([field]) => countGrowth(a, d, field)),
+          timeGrowth(a, d)))))));
+    return card;
   }
 
   // ------------------------------------------------------------------ coverage

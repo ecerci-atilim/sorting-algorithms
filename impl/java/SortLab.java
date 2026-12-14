@@ -19,19 +19,26 @@ public final class SortLab {
             Map.entry("bubble-sort", BubbleSort::sort),
             Map.entry("cocktail-shaker-sort", CocktailShakerSort::sort),
             Map.entry("gnome-sort", GnomeSort::sort),
+            Map.entry("odd-even-sort", OddEvenSort::sort),
             Map.entry("selection-sort", SelectionSort::sort),
             Map.entry("pancake-sort", PancakeSort::sort),
             Map.entry("cycle-sort", CycleSort::sort),
             Map.entry("insertion-sort", InsertionSort::sort),
+            Map.entry("binary-insertion-sort", BinaryInsertionSort::sort),
             Map.entry("shell-sort", ShellSort::sort),
             Map.entry("comb-sort", CombSort::sort),
             Map.entry("merge-sort", MergeSort::sort),
+            Map.entry("merge-sort-bottom-up", MergeSortBottomUp::sort),
             Map.entry("quick-sort-hoare", QuickSortHoare::sort),
+            Map.entry("quick-sort-lomuto", QuickSortLomuto::sort),
+            Map.entry("quick-sort-3way", QuickSort3way::sort),
+            Map.entry("intro-sort", IntroSort::sort),
             Map.entry("heap-sort", HeapSort::sort),
             Map.entry("counting-sort", CountingSort::sort),
             Map.entry("pigeonhole-sort", PigeonholeSort::sort),
             Map.entry("radix-sort-lsd", RadixSortLsd::sort),
-            Map.entry("gravity-sort", GravitySort::sort));
+            Map.entry("gravity-sort", GravitySort::sort),
+            Map.entry("builtin-sort", BuiltinSort::sort));
 
     /** Bad usage: message on stderr, exit code 2. */
     private static void fail(String message) {
